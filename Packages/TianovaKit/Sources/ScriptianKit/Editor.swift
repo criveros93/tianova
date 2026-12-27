@@ -32,6 +32,22 @@ final class Editor: NSObject, ObservableObject {
     private var settlingFootnotes = false
     /// Asks the window to open the footnote with this id.
     var onOpenFootnote: (Int) -> Void = { _ in }
+    /// Name recorded in tracked changes.
+    var author = NSFullUserName()
+    @Published private(set) var changes: [ChangeItem] = []
+    @Published private(set) var isTracking = false
+    /// An edit made by one of the editor's own commands is under way.
+    private(set) var isApplying = false
+    /// The next characters to reach the storage were typed or pasted with tracking on.
+    var markNextInsertion = false
+    var deletesForward = false
+
+    func setTracking(_ on: Bool) {
+        guard on != isTracking else { return }
+        isTracking = on
+        document.trackChanges = on
+        onChange()
+    }
     @Published private(set) var comments: [CommentItem] = []
     private var pageViews: [PageTextView] = []
 
@@ -42,6 +58,7 @@ final class Editor: NSObject, ObservableObject {
         storage.addLayoutManager(layout)
         layout.delegate = self
         storage.delegate = self
+        isTracking = document.trackChanges
         pagesView.page = document.page
         pagesView.headerFooters = document.headerFooters
         addPage()
@@ -247,7 +264,10 @@ final class Editor: NSObject, ObservableObject {
     // MARK: Undoable changes
 
     @discardableResult
-    private func edit(_ range: NSRange, _ name: String, replacement: NSAttributedString? = nil, _ change: () -> Void = {}) -> Bool {
+    func edit(_ range: NSRange, _ name: String, replacement: NSAttributedString? = nil, _ change: () -> Void = {}) -> Bool {
+        let nested = isApplying
+        isApplying = true
+        defer { isApplying = nested }
         guard text.shouldChangeText(in: range, replacementString: replacement?.string) else { return false }
         storage.beginEditing()
         if let replacement { storage.replaceCharacters(in: range, with: replacement) }
@@ -454,6 +474,7 @@ final class Editor: NSObject, ObservableObject {
         t.setBlocks([])
         t[.attachment] = nil
         t[.link] = nil
+        t[.scRevision] = nil
         trailing = t
     }
 
@@ -487,8 +508,11 @@ final class Editor: NSObject, ObservableObject {
 
     // MARK: Insert
 
-    private func insertText(_ s: NSAttributedString, _ name: String) {
-        let r = selection
+    func insertText(_ content: NSAttributedString, _ name: String) {
+        trackSelectionRemoval()
+        let s = NSMutableAttributedString(attributedString: content), r = selection, whole = NSRange(location: 0, length: s.length)
+        s.removeAttribute(.scRevision, range: whole)
+        if isTracking { s.addAttribute(.scRevision, value: Revision(inserted: .now(author)), range: whole) }
         if edit(r, name, replacement: s) { text.setSelectedRange(NSRange(location: r.location + s.length, length: 0)) }
     }
 
@@ -581,7 +605,12 @@ final class Editor: NSObject, ObservableObject {
     // MARK: Pasteboard
 
     func fragment(_ range: NSRange) -> Data? {
-        let s = storage.attributedSubstring(from: range)
+        // Deleted text is not copied, and what is copied is no longer a change.
+        let s = NSMutableAttributedString()
+        storage.enumerateAttribute(.scRevision, in: range) { v, r, _ in
+            if (v as? Revision)?.deleted == nil { s.append(storage.attributedSubstring(from: r)) }
+        }
+        s.removeAttribute(.scRevision, range: NSRange(location: 0, length: s.length))
         guard s.length > 0 else { return nil }
         return try? document.data(content: s, trailing: NSMaxRange(range) == storage.length ? trailing ?? fallbackTrailing : fallbackTrailing)
     }
@@ -763,6 +792,8 @@ final class Editor: NSObject, ObservableObject {
             return CommentItem(id: id, comment: c, quote: quote)
         }
         if items != comments { comments = items }
+        let found = findChanges()
+        if found != changes { changes = found }
     }
 
     /// Text a new comment would refer to: the selection or the word at the insertion point.
@@ -804,7 +835,11 @@ final class Editor: NSObject, ObservableObject {
     }
 
     func selectComment(_ id: Int) {
-        guard let r = storage.commentRanges().first(where: { $0.id == id })?.range else { return }
+        if let r = storage.commentRanges().first(where: { $0.id == id })?.range { select(r) }
+    }
+
+    func select(_ r: NSRange) {
+        guard NSMaxRange(r) <= storage.length else { return }
         text.setSelectedRange(r)
         text.scrollRangeToVisible(r)
         pagesView.window?.makeFirstResponder(pageViews[pageIndex(at: r.location)])
@@ -978,6 +1013,16 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
         }
     }
 
+    func textView(_ v: NSTextView, shouldChangeTextInRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
+        trackEdit(ranges.map(\.rangeValue), strings)
+    }
+
+    func textStorage(_ s: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength: Int) {
+        guard markNextInsertion, mask.contains(.editedCharacters), range.length > 0 else { return }
+        markNextInsertion = false
+        s.addAttribute(.scRevision, value: Revision(inserted: .now(author)), range: range)
+    }
+
     func textStorage(_ s: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength: Int) {
         markers = nil
         if mask.contains(.editedCharacters), range.length > 0, (s.string as NSString).range(of: "\u{FFFC}", range: range).length > 0 {
@@ -991,6 +1036,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     func textDidChange(_ notification: Notification) {
         if storage.isLastParagraphEmpty { if trailing == nil { captureTrailing() } } else { trailing = nil }
         trimPages()
+        markNextInsertion = false
         layoutFootnotes()
         refreshComments()
         invalidateMarkers()
@@ -1020,6 +1066,8 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
 
     private func leaveLink() {
         let at = selection.location
+        // New text is marked when it is inserted, or not at all.
+        if text.typingAttributes[.scRevision] != nil { text.typingAttributes[.scRevision] = nil }
         // Text typed at the end of a comment's range is not part of it.
         if selection.length == 0, let own = text.typingAttributes[.scComments] as? [Int] {
             let next = at < storage.length ? storage.attribute(.scComments, at: at, effectiveRange: nil) as? [Int] ?? [] : []

@@ -31,6 +31,9 @@ final class DocxDocument {
     var page: PageSetup
     var headerFooters = HeaderFooters()
     var annotations = Annotations()
+    /// Whether new edits are recorded as tracked changes.
+    var trackChanges = false
+    private var originalTrackChanges = false
     private(set) var content = NSAttributedString()
     /// Attributes of the last paragraph when it is empty (there are no characters to carry them).
     private(set) var trailing: Attributes = [:]
@@ -77,10 +80,13 @@ final class DocxDocument {
             if let id = e.attr("id").flatMap(Int.init) { annotations.comments[id] = CommentXML.read(e) }
         }
 
-        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering, annotations: annotations)
+        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering, annotations: annotations, tracksChanges: true)
         (content, trailing) = reader.read(body)
         losses = reader.losses
         if !Set(annotations.comments.keys).isSubset(of: content.commentRanges().map(\.id)) { losses.insert("comments without text") }
+
+        trackChanges = onOff(try linked("settings")?.rootElement()?.first("trackRevisions")) ?? false
+        originalTrackChanges = trackChanges
 
         guard let sect = body.all("sectPr").last else { return }
         headerFooters.differentFirstPage = onOff(sect.first("titlePg")) ?? false
@@ -180,6 +186,16 @@ final class DocxDocument {
             try update("styles", template: Templates.styles) { r in styles.addedXML.forEach { r.addChild(Templates.fragment($0)) } }
         }
         if !numbering.added.isEmpty { try update("numbering", template: Templates.numbering, numbering.write) }
+        if trackChanges != originalTrackChanges {
+            try update("settings", template: Templates.settings) { r in
+                r.first("trackRevisions")?.detach()
+                guard trackChanges else { return }
+                // The schema fixes the order: these are the elements that go before.
+                let earlier: Set = ["writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime", "doNotDisplayPageBoundaries", "displayBackgroundShape", "printPostScriptOverText", "printFractionalCharacterWidth", "printFormsData", "embedTrueTypeFonts", "embedSystemFonts", "saveSubsetFonts", "saveFormsData", "mirrorMargins", "alignBordersAndEdges", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter", "gutterAtTop", "hideSpellingErrors", "hideGrammaticalErrors", "activeWritingStyle", "proofState", "formsDesign", "attachedTemplate", "linkStyles", "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge", "revisionView"]
+                let i = r.children?.lastIndex { earlier.contains($0.localName ?? "") }
+                r.insertChild(Templates.fragment("<w:trackRevisions/>"), at: i.map { $0 + 1 } ?? 0)
+            }
+        }
         let originalNotes = Set(annotations.footnotes.filter { $0.value.isOriginal }.keys)
         if writer.footnotes != originalNotes || writer.footnotes.contains(where: { annotations.footnotes[$0]!.edited }) {
             let notesPart = rels.first { $0.kind == "footnotes" }.map { OOXMLPackage.resolve($0.target, from: part) } ?? base + "footnotes.xml"

@@ -250,6 +250,10 @@ struct StatusBar: View {
     var body: some View {
         HStack(spacing: 16) {
             Text("Page \(editor.status.page) of \(editor.status.pages)")
+            if editor.isTracking {
+                Button { editor.setTracking(false) } label: { Label("Tracking changes", systemImage: "record.circle").foregroundStyle(Color.scriptian) }
+                    .buttonStyle(.plain).help("Stop tracking changes")
+            }
             Text(editor.status.words == 1 ? "1 word" : "\(editor.status.words) words")
             Spacer()
             Slider(value: Binding(get: { zoom.value }, set: { zoom.set($0) }), in: 0.5...3).frame(width: 140)

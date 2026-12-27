@@ -117,8 +117,10 @@ enum CommentXML {
         return f
     }()
 
+    static func string(_ d: Date) -> String { format.string(from: d) }
+    static func date(_ raw: String) -> Date? { format.date(from: raw) ?? format.date(from: raw + "Z") }
+
     static func read(_ e: XMLElement) -> Comment {
-        let raw = e.attr("date") ?? ""
         let text = e.descendants("p").map { p in
             p.descendants("r").flatMap(\.elements).map { x in
                 switch x.localName {
@@ -129,7 +131,7 @@ enum CommentXML {
                 }
             }.joined()
         }.joined(separator: "\n")
-        return Comment(author: e.attr("author") ?? "", date: format.date(from: raw) ?? format.date(from: raw + "Z"), text: text, isOriginal: true)
+        return Comment(author: e.attr("author") ?? "", date: date(e.attr("date") ?? ""), text: text, isOriginal: true)
     }
 
     private static func paragraphs(_ text: String) -> [String] {

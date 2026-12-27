@@ -19,7 +19,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     let zoom = ZoomModel()
     private var observer: NSObjectProtocol?
     private var panelWidth = NSLayoutConstraint()
-    private weak var commentsPanel: NSView?
+    private weak var reviewPanel: NSView?
 
     init(editor: Editor) {
         self.editor = editor
@@ -48,7 +48,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         let bar = NSHostingView(rootView: FormatBar(editor: editor, commands: self))
         let status = NSHostingView(rootView: StatusBar(editor: editor, zoom: zoom))
         let root = NSView()
-        let panel = NSHostingView(rootView: CommentsPanel(editor: editor) { [weak self] in self?.editComment($0) })
+        let panel = NSHostingView(rootView: ReviewPanel(editor: editor) { [weak self] in self?.editComment($0) })
         panel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(panel)
         panelWidth = panel.widthAnchor.constraint(equalToConstant: 0)
@@ -66,8 +66,8 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 26),
         ])
         w.contentView = root
-        commentsPanel = panel
-        showComments(!editor.comments.isEmpty)
+        reviewPanel = panel
+        showReview(!editor.comments.isEmpty || !editor.changes.isEmpty)
         w.initialFirstResponder = editor.text
         w.center()
         editor.onOpenFootnote = { [weak self] in self?.editFootnote($0) }
@@ -228,7 +228,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
                 close()
                 guard let body else { return }
                 self?.editor.addComment(body, author: NSFullUserName(), to: target)
-                self?.showComments(true)
+                self?.showReview(true)
             })
         }
     }
@@ -243,12 +243,22 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         }
     }
 
-    private var commentsVisible: Bool { panelWidth.constant > 0 }
-    private func showComments(_ on: Bool) {
+    private var reviewVisible: Bool { panelWidth.constant > 0 }
+    private func showReview(_ on: Bool) {
         panelWidth.constant = on ? 260 : 0
-        commentsPanel?.isHidden = !on
+        reviewPanel?.isHidden = !on
     }
-    @objc func toggleComments(_ s: Any?) { showComments(!commentsVisible) }
+    @objc func toggleTracking(_ s: Any?) {
+        editor.setTracking(!editor.isTracking)
+        if editor.isTracking { showReview(true) }
+    }
+    @objc func acceptChange(_ s: Any?) { editor.currentChange.map { editor.resolve($0, accept: true) } }
+    @objc func rejectChange(_ s: Any?) { editor.currentChange.map { editor.resolve($0, accept: false) } }
+    @objc func acceptAllChanges(_ s: Any?) { editor.resolveAll(accept: true) }
+    @objc func rejectAllChanges(_ s: Any?) { editor.resolveAll(accept: false) }
+    @objc func nextChange(_ s: Any?) { editor.selectNextChange(1) }
+    @objc func previousChange(_ s: Any?) { editor.selectNextChange(-1) }
+    @objc func toggleReview(_ s: Any?) { showReview(!reviewVisible) }
 
     @objc func configurePage(_ s: Any?) {
         let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
@@ -290,7 +300,10 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         case #selector(toggleNumbers): i.state = s.list == .number ? .on : .off
         case #selector(applyStyle): i.state = s.styleLabel == i.title ? .on : .off
         case #selector(setAlignment): i.state = ["left", "center", "right", "both"][i.tag] == s.para.alignment ? .on : .off
-        case #selector(toggleComments): i.title = commentsVisible ? "Hide Comments" : "Show Comments"
+        case #selector(toggleReview): i.title = reviewVisible ? "Hide Review Panel" : "Show Review Panel"
+        case #selector(toggleTracking): i.state = editor.isTracking ? .on : .off
+        case #selector(acceptChange), #selector(rejectChange): return editor.currentChange != nil
+        case #selector(acceptAllChanges), #selector(rejectAllChanges), #selector(nextChange), #selector(previousChange): return !editor.changes.isEmpty
         case #selector(insertTable), #selector(insertPageBreak): return !s.inTable
         case #selector(addRow), #selector(addColumn), #selector(deleteRow), #selector(deleteColumn): return editor.canEditTableStructure
         case #selector(deleteTable): return s.inTable

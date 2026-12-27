@@ -11,12 +11,16 @@ final class Reader {
     private let pageFields: Bool
     /// Notes and comments the body may refer to; empty for headers and for the notes themselves.
     private let annotations: Annotations
+    /// Only the body shows tracked changes.
+    private let tracksChanges: Bool
+    private var revision = Revision()
     private var openComments: [Int: Int] = [:]
     private var anchored = Set<Int>()
     /// Complex fields being read, innermost last. `hidden` skips a result that a tag replaces.
     private var fields: [(instruction: String, inResult: Bool, hidden: Bool)] = []
 
-    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false, annotations: Annotations = Annotations()) {
+    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false, annotations: Annotations = Annotations(), tracksChanges: Bool = false) {
+        self.tracksChanges = tracksChanges
         self.annotations = annotations
         self.pageFields = pageFields
         self.package = package; self.part = part; self.styles = styles; self.numbering = numbering
@@ -52,9 +56,8 @@ final class Reader {
             case "sdt":
                 contentControl(e)
                 if let c = e.first("sdtContent") { blocks(c, cell: cell) }
-            case "customXml", "ins", "moveTo":
-                losses.insert(e.localName == "customXml" ? "custom XML" : "tracked changes"); blocks(e, cell: cell)
-            case "del", "moveFrom": losses.insert("tracked changes")
+            case "customXml": losses.insert("custom XML"); blocks(e, cell: cell)
+            case "ins", "moveTo", "del", "moveFrom": tracked(e) { blocks(e, cell: cell) }
             case "sectPr", "tcPr", "tblPr", "trPr": break
             default: ignore(e)
             }
@@ -80,6 +83,8 @@ final class Reader {
         case "fldChar", "instrText", "fldData": losses.insert("fields (tables of contents, dates, references)")
         case "oMath", "oMathPara": losses.insert("equations")
         case "pict", "object", "drawing", "AlternateContent": losses.insert("shapes, charts or objects")
+        // Moves are read as an insertion plus a deletion, which is what they amount to.
+        case let n where n.hasPrefix("move") && tracksChanges: break
         case let n where n.hasPrefix("move") || n == "delText" || n.hasPrefix("customXml"): losses.insert("tracked changes")
         default: losses.insert("unrecognized elements (\(e.localName ?? "?"))")
         }
@@ -98,12 +103,30 @@ final class Reader {
         }
     }
 
+    private func tracked(_ e: XMLElement, _ read: () -> Void) {
+        let deletion = e.localName == "del" || e.localName == "moveFrom"
+        guard tracksChanges else {
+            losses.insert("tracked changes")
+            if !deletion { read() }
+            return
+        }
+        let outer = revision
+        revision = Self.merge(outer, e)
+        read()
+        revision = outer
+    }
+
+    private static func merge(_ r: Revision, _ e: XMLElement) -> Revision {
+        var r = r
+        if e.localName == "del" || e.localName == "moveFrom" { r.deleted = RevisionMark(e) } else { r.inserted = RevisionMark(e) }
+        return r
+    }
+
     private func extras(_ props: XMLElement?, known: Set<String>) -> [String]? {
         var kept: [String] = []
         for e in props?.elements ?? [] where !known.contains(e.localName ?? "") {
             switch e.localName ?? "" {
-            case "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "tcPrChange", "cellIns", "cellDel", "cellMerge":
-                losses.insert("tracked changes")
+            case "ins", "del", "moveFrom", "moveTo": if !tracksChanges { losses.insert("tracked changes") }
             default:
                 if e.prefix == "w" { kept.append(e.xmlString) }
                 else if e.localName != "ligatures" { losses.insert("text effects") }
@@ -129,8 +152,13 @@ final class Reader {
             out.append(NSAttributedString(string: "\u{0C}", attributes: runAttributes(nil, a, id)))
         }
         inline(p, a, id, link: nil)
-        // The paragraph mark carries its own formatting.
-        out.append(NSAttributedString(string: "\n", attributes: runAttributes(pPr?.first("rPr"), a, id)))
+        // The paragraph mark carries its own formatting, and can be inserted or deleted by itself.
+        var mark = runAttributes(pPr?.first("rPr"), a, id)
+        if tracksChanges {
+            let r = (pPr?.first("rPr")?.elements ?? []).filter { ["ins", "del", "moveFrom", "moveTo"].contains($0.localName) }.reduce(revision, Self.merge)
+            mark[.scRevision] = r.isEmpty ? nil : r
+        }
+        out.append(NSAttributedString(string: "\n", attributes: mark))
     }
 
     private func runAttributes(_ rPr: XMLElement?, _ para: Attributes, _ id: String) -> Attributes {
@@ -139,6 +167,7 @@ final class Reader {
         styles.run(id, character: c).merging(RunProps(xml: rPr, theme: styles.theme)).apply(to: &a)
         a[.scCharacterStyle] = c
         a[.scRunExtras] = extras(rPr, known: RunProps.known)
+        a[.scRevision] = revision.isEmpty ? nil : revision
         return a
     }
 
@@ -154,8 +183,7 @@ final class Reader {
                     if target == nil { losses.insert("internal links") } else { target! += "#" + anchor }
                 }
                 inline(e, para, id, link: target)
-            case "ins", "moveTo": losses.insert("tracked changes"); inline(e, para, id, link: link)
-            case "del", "moveFrom": losses.insert("tracked changes")
+            case "ins", "moveTo", "del", "moveFrom": tracked(e) { inline(e, para, id, link: link) }
             case "smartTag", "customXml", "dir", "bdo": inline(e, para, id, link: link)
             case "smartTagPr", "customXmlPr": break
             case "fldSimple" where pageFields && PageField.isSupported(e.attr("instr") ?? ""):
@@ -205,7 +233,7 @@ final class Reader {
                 if fields.contains(where: \.hidden) { continue }
             }
             switch e.localName {
-            case "t":
+            case "t", "delText":
                 add((e.stringValue ?? "").components(separatedBy: .newlines).joined(separator: " "), a)
             case "tab", "ptab": add("\t", a)
             case "cr": add("\u{2028}", a)

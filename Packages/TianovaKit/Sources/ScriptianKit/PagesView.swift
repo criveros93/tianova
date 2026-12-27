@@ -147,6 +147,7 @@ final class PageTextView: NSTextView {
         editor?.drawCommentHighlights(in: self, dirty: dirty)
         super.draw(dirty)
         editor?.drawMarkers(in: self, dirty: dirty)
+        editor?.drawRevisions(in: self, dirty: dirty)
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -158,6 +159,8 @@ final class PageTextView: NSTextView {
         if hasMarkedText() || editor?.handleDelete(forward: false) != true { super.deleteBackward(sender) }
     }
     override func deleteForward(_ sender: Any?) {
+        editor?.deletesForward = true
+        defer { editor?.deletesForward = false }
         if hasMarkedText() || editor?.handleDelete(forward: true) != true { super.deleteForward(sender) }
     }
     override func insertTab(_ sender: Any?) {
@@ -165,6 +168,12 @@ final class PageTextView: NSTextView {
     }
     override func insertBacktab(_ sender: Any?) {
         if editor?.handleTab(back: true) != true { super.insertBacktab(sender) }
+    }
+
+    /// Accents and input methods compose text in place: any selection has to be dealt with first.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !hasMarkedText() { editor?.trackSelectionRemoval() }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
 
     // MARK: Pasteboard: besides RTF and text, a .docx fragment that keeps styles and lists
@@ -184,6 +193,7 @@ final class PageTextView: NSTextView {
             guard let data = pboard.data(forType: type) else { return false }
             return editor.insert(fragment: data)
         }
+        editor.trackSelectionRemoval()
         let start = selectedRange().location, target = editor.currentAttributes
         guard super.readSelection(from: pboard, type: type) else { return false }
         editor.adopt(NSRange(location: start, length: max(0, selectedRange().location - start)), target: target)

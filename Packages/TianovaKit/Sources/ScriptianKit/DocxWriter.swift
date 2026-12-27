@@ -16,6 +16,8 @@ final class Writer {
     /// Runs to place at the start of the first paragraph.
     private var lead: String
     private(set) var footnotes = Set<Int>(), comments = Set<Int>()
+    /// Starts high to stay clear of ids inside XML that is kept as it came.
+    private var revisionID = 900_000
     private var commentStarts: [Int: [Int]] = [:], commentEnds: [Int: [Int]] = [:]
 
     init(document: DocxDocument, content: NSAttributedString, trailing: Attributes, prefix: String = "tianova", ids: String = "rIdTianova", lead: String = "") {
@@ -71,7 +73,11 @@ final class Writer {
         let basis = doc.styles.paragraph(id, list: (props.numID!, props.level!), numbering: doc.numbering)
         var x = props.xml(from: basis) + (p.attrs[.scParagraphExtras] as? [String] ?? [])
         if id != doc.styles.defaultParagraphID { x.append("<w:pStyle w:val=\"\(id.xmlEscaped)\"/>") }
-        let mark = runProperties(p.mark, id)
+        let rev = p.mark[.scRevision] as? Revision
+        // A paragraph without a line break of its own has no mark to track.
+        let changes = NSMaxRange(p.text) < content.length
+            ? [rev?.inserted.map { $0.xml("ins", id: nextRevision(), closed: true) }, rev?.deleted.map { $0.xml("del", id: nextRevision(), closed: true) }].compactMap { $0 } : []
+        let mark = runProperties(p.mark, id, changes)
         if !mark.isEmpty { x.append(mark) }
         let first = lead
         lead = ""
@@ -82,9 +88,11 @@ final class Writer {
         return "<w:p>" + SchemaOrder.wrap("pPr", x, SchemaOrder.paragraph) + first + body + "</w:p>"
     }
 
-    private func runProperties(_ a: Attributes, _ id: String) -> String {
+    private func nextRevision() -> Int { revisionID += 1; return revisionID }
+
+    private func runProperties(_ a: Attributes, _ id: String, _ changes: [String] = []) -> String {
         let c = (a[.scCharacterStyle] as? String).flatMap { doc.styles.styles[$0] == nil ? nil : $0 }
-        var x = RunProps(a).diff(from: doc.styles.run(id, character: c)).xml + (a[.scRunExtras] as? [String] ?? [])
+        var x = RunProps(a).diff(from: doc.styles.run(id, character: c)).xml + (a[.scRunExtras] as? [String] ?? []) + changes
         if let c { x.append("<w:rStyle w:val=\"\(c.xmlEscaped)\"/>") }
         return SchemaOrder.wrap("rPr", x, SchemaOrder.run)
     }
@@ -116,15 +124,19 @@ final class Writer {
                 out += "<w:fldSimple w:instr=\" \(field.xmlEscaped) \"><w:r>" + runProperties(a, id) + "<w:t>1</w:t></w:r></w:fldSimple>"
                 return
             }
-            out += "<w:r>" + runProperties(a, id) + inner(content.attributedSubstring(from: r).string, a) + "</w:r>"
+            let run = "<w:r>" + runProperties(a, id) + inner(content.attributedSubstring(from: r).string, a) + "</w:r>"
+            let rev = a[.scRevision] as? Revision
+            let removed = rev?.deleted.map { $0.xml("del", id: nextRevision(), closed: false) + run + "</w:del>" } ?? run
+            out += rev?.inserted.map { $0.xml("ins", id: nextRevision(), closed: false) + removed + "</w:ins>" } ?? removed
         }
         return out + (open == nil ? "" : "</w:hyperlink>")
     }
 
     private func inner(_ s: String, _ a: Attributes) -> String {
         var out = "", text = ""
+        let tag = (a[.scRevision] as? Revision)?.deleted == nil ? "t" : "delText"
         func flush() {
-            if !text.isEmpty { out += "<w:t xml:space=\"preserve\">\(text.xmlEscaped)</w:t>" }
+            if !text.isEmpty { out += "<w:\(tag) xml:space=\"preserve\">\(text.xmlEscaped)</w:\(tag)>" }
             text = ""
         }
         for u in s.unicodeScalars {

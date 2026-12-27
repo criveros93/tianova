@@ -167,8 +167,8 @@ final class DocxTests: XCTestCase {
         let body = "<w:p><w:ins w:id=\"1\"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id=\"2\"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:footnoteReference w:id=\"2\"/></w:r></w:p>"
             + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId9\"/><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:cols w:num=\"2\"/></w:sectPr>"
         let d = try DocxDocument(data: makeDocx(body, extra: [("word/header1.xml", header)], rels: [rel]))
-        XCTAssertEqual(d.content.string, "added")
-        XCTAssertEqual(d.losses, ["footnotes", "tracked changes"])
+        XCTAssertEqual(d.content.string, "addedremoved")
+        XCTAssertEqual(d.losses, ["footnotes"])
         XCTAssertEqual(d.page.width, 612)
         d.page.width = 792; d.page.height = 612
         let saved = try d.resaved(), xml = try bodyXML(saved)

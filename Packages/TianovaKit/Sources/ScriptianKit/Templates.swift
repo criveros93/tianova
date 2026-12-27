@@ -30,6 +30,7 @@ enum Templates {
 
     static let footnotes = xmlHeader + "<w:footnotes xmlns:w=\"\(w)\" xmlns:r=\"\(r)\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"
     static let comments = xmlHeader + "<w:comments xmlns:w=\"\(w)\"></w:comments>"
+    static let settings = xmlHeader + "<w:settings xmlns:w=\"\(w)\"></w:settings>"
     static let numbering = xmlHeader + "<w:numbering xmlns:w=\"\(w)\"></w:numbering>"
 
     static func blankPackage() -> OOXMLPackage {

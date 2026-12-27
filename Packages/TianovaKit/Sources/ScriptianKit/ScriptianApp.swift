@@ -84,14 +84,14 @@ public enum ScriptianApp {
             menu("View", [
                 item("Zoom In", #selector(W.zoomIn(_:)), "+"), item("Zoom Out", #selector(W.zoomOut(_:)), "-"),
                 item("Actual Size", #selector(W.zoomActual(_:)), "0"), line(),
-                item("Show Comments", #selector(W.toggleComments(_:))), line(),
+                item("Show Review Panel", #selector(W.toggleReview(_:))), line(),
                 item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
             ]),
             menu("Insert", [
                 item("Image…", #selector(W.insertImage(_:))), item("Table", #selector(W.insertTable(_:))),
                 item("Link…", #selector(W.editLink(_:)), "k"), line(),
                 item("Footnote…", #selector(W.insertFootnote(_:)), "f", [.command, .option, .shift]),
-                item("Comment…", #selector(W.insertComment(_:)), "m", [.command, .option]), line(),
+                line(),
                 item("Header…", #selector(W.editHeader(_:))), item("Footer…", #selector(W.editFooter(_:))),
                 menu("Page Number", [
                     item("Bottom Center", #selector(W.insertPageNumber(_:)), tag: 0),
@@ -121,6 +121,14 @@ public enum ScriptianApp {
                 item("Add Row Below", #selector(W.addRow(_:))), item("Add Column to the Right", #selector(W.addColumn(_:))), line(),
                 item("Delete Row", #selector(W.deleteRow(_:))), item("Delete Column", #selector(W.deleteColumn(_:))),
                 item("Delete Table", #selector(W.deleteTable(_:))),
+            ]),
+            menu("Review", [
+                item("Comment…", #selector(W.insertComment(_:)), "m", [.command, .option]), line(),
+                item("Track Changes", #selector(W.toggleTracking(_:)), "e", [.command, .option]),
+                item("Next Change", #selector(W.nextChange(_:)), "]", [.command, .option]),
+                item("Previous Change", #selector(W.previousChange(_:)), "[", [.command, .option]), line(),
+                item("Accept Change", #selector(W.acceptChange(_:))), item("Reject Change", #selector(W.rejectChange(_:))),
+                item("Accept All Changes", #selector(W.acceptAllChanges(_:))), item("Reject All Changes", #selector(W.rejectAllChanges(_:))),
             ]),
             window,
         ].forEach(main.addItem)
