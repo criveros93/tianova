@@ -27,6 +27,8 @@ final class Editor: NSObject, ObservableObject {
     private var markers: [Int: String]?
     private var wordCount: DispatchWorkItem?
     private var trimScheduled = false
+    /// Something didn't fit on any page and the last one was made endless to hold it.
+    private var overflows = false
     /// Footnote ids on each page as last laid out.
     private var shownFootnotes: [Int: [Int]] = [:]
     private var settlingFootnotes = false
@@ -108,7 +110,7 @@ final class Editor: NSObject, ObservableObject {
             v.delegate = self
         }
         pageViews.append(v)
-        pagesView.pageCount = pageViews.count
+        pagesView.textPages = pageViews.count
         pagesView.addSubview(v)
         // Last: this can resume layout and add the next page before returning.
         layout.addTextContainer(container)
@@ -136,7 +138,7 @@ final class Editor: NSObject, ObservableObject {
             v.removeFromSuperview()
             layout.removeTextContainer(at: pageViews.count)
         }
-        pagesView.pageCount = pageViews.count
+        pagesView.textPages = pageViews.count
         if lostFocus { DispatchQueue.main.async { [weak self] in self.map { _ = $0.pagesView.window?.makeFirstResponder($0.pageViews.last) } } }
     }
 
@@ -181,6 +183,7 @@ final class Editor: NSObject, ObservableObject {
     }
 
     private func relayoutPages() {
+        overflows = false
         for i in pageViews.indices { pagesView.reserve(nil, page: i) }
         for (i, v) in pageViews.enumerated() {
             v.frame = pagesView.textRect(i)
@@ -242,7 +245,7 @@ final class Editor: NSObject, ObservableObject {
         s.styleLabel = document.styles.label(s.styleID)
         s.list = (a[.scList] as? ListRef).map { document.numbering.kind($0.numID, $0.level) }
         s.inTable = a.cell != nil
-        s.pages = pageViews.count
+        s.pages = pagesView.pageCount
         s.page = min(pageIndex(at: selection.location) + 1, s.pages)
         if s != status { status = s }
     }
@@ -360,6 +363,7 @@ final class Editor: NSObject, ObservableObject {
         let manual = RunProps(a).diff(from: document.styles.run(document.styleID(a), character: c))
         a[.scParagraphStyle] = id
         a[.scParagraphExtras] = nil
+        a[.scParagraphSource] = nil
         document.styles.paragraph(id, list: nil, numbering: document.numbering).apply(to: &a)
         document.styles.run(id, character: c).merging(manual).apply(to: &a)
     }
@@ -369,6 +373,7 @@ final class Editor: NSObject, ObservableObject {
         let change = { (a: inout Attributes) in
             a[.scCharacterStyle] = nil
             a[.scRunExtras] = nil
+            a[.scRunSource] = nil
             self.document.styles.run(self.document.styleID(a)).apply(to: &a)
         }
         if r.length > 0 { edit(r, "Clear Formatting") { transform(r, change) } }
@@ -445,6 +450,9 @@ final class Editor: NSObject, ObservableObject {
 
     /// Return key. Returns false to get NSTextView's default behavior.
     func handleNewline() -> Bool {
+        // Marks at the end of the paragraph, such as the end of a bookmark, stay in it.
+        if selection.length == 0, case let end = NSMaxRange(contents(of: paragraphRange(at: selection.location))), end > selection.location,
+           (selection.location..<end).allSatisfy(storage.isHidden) { text.setSelectedRange(NSRange(location: end, length: 0)) }
         let a = currentAttributes, p = paragraphRange(at: selection.location), body = contents(of: p)
         if selection.length == 0, body.length == 0, let l = a[.scList] as? ListRef {
             // Return on an empty item: move up a level or end the list.
@@ -461,6 +469,7 @@ final class Editor: NSObject, ObservableObject {
             formatParagraphs("Typing") { a in
                 a[.scCharacterStyle] = nil
                 a[.scRunExtras] = nil
+            a[.scRunSource] = nil
                 RunProps().apply(to: &a)
                 self.restyle(&a, to: next)
                 self.document.styles.run(next).apply(to: &a)
@@ -475,13 +484,17 @@ final class Editor: NSObject, ObservableObject {
         t[.attachment] = nil
         t[.link] = nil
         t[.scRevision] = nil
+        t[.scSection] = nil
         trailing = t
     }
 
     /// Protects cell boundaries and removes the list marker on Backspace.
     func handleDelete(forward: Bool) -> Bool {
         guard selection.length == 0 else { return false }
-        let at = selection.location
+        // Delete the character next to the invisible marks, not the marks.
+        var at = selection.location
+        while storage.isHidden(at: forward ? at : at - 1) { at += forward ? 1 : -1 }
+        if at != selection.location { text.setSelectedRange(NSRange(location: at, length: 0)) }
         if !forward, at == paragraphRange(at: at).location, currentAttributes[.scList] != nil {
             setParagraph("Remove List") { $0.numID = 0; $0.firstLine = 0 }
             return true
@@ -586,10 +599,16 @@ final class Editor: NSObject, ObservableObject {
             }
             return refresh()
         }
+        if address.hasPrefix("#") { return setLinkTarget(address, r, address) }
         let full = address.contains(":") ? address : address.contains("@") ? "mailto:" + address : "https://" + address
         guard let url = URL(string: full) else { return NSSound.beep() }
+        setLinkTarget(url, r, address)
+    }
+
+    /// `target` is a URL or "#" and the name of a bookmark.
+    private func setLinkTarget(_ target: Any, _ r: NSRange, _ address: String) {
         let look = { (a: inout Attributes) in
-            a[.link] = url
+            a[.link] = target
             var p = RunProps(a)
             p.color = Templates.accent; p.underline = "single"
             p.apply(to: &a)
@@ -604,6 +623,23 @@ final class Editor: NSObject, ObservableObject {
 
     // MARK: Pasteboard
 
+    /// What was last copied and where. Objects can only be pasted back into the document whose parts they use.
+    private static var lastCopy: (editor: WeakEditor, data: Data)?
+
+    /// Whether something in a pasted fragment has a place in this document, and as what.
+    private func pastes(_ m: OpaqueMark, sameDocument: Bool, bookmarks: inout [Int: Bool]) -> Bool {
+        switch m.role {
+        case .object: return sameDocument || m.isPortable
+        case .block, .open(.field), .close(.field), .point: return sameDocument
+        // A bookmark exists once: it can be cut and pasted but not copied.
+        case .open(.bookmark):
+            bookmarks[m.group] = sameDocument && !storage.opaqueMarks().contains { $0.mark.role == .open(.bookmark) && $0.mark.name == m.name }
+            return bookmarks[m.group]!
+        case .close(.bookmark): return bookmarks[m.group] ?? false
+        case .open, .close: return false
+        }
+    }
+
     func fragment(_ range: NSRange) -> Data? {
         // Deleted text is not copied, and what is copied is no longer a change.
         let s = NSMutableAttributedString()
@@ -611,8 +647,12 @@ final class Editor: NSObject, ObservableObject {
             if (v as? Revision)?.deleted == nil { s.append(storage.attributedSubstring(from: r)) }
         }
         s.removeAttribute(.scRevision, range: NSRange(location: 0, length: s.length))
+        // Copying a paragraph doesn't copy the section it closes.
+        s.removeAttribute(.scSection, range: NSRange(location: 0, length: s.length))
         guard s.length > 0 else { return nil }
-        return try? document.data(content: s, trailing: NSMaxRange(range) == storage.length ? trailing ?? fallbackTrailing : fallbackTrailing)
+        let data = try? document.data(content: s, trailing: NSMaxRange(range) == storage.length ? trailing ?? fallbackTrailing : fallbackTrailing)
+        Self.lastCopy = data.map { (WeakEditor(editor: self), $0) }
+        return data
     }
 
     func insert(fragment data: Data) -> Bool {
@@ -621,6 +661,10 @@ final class Editor: NSObject, ObservableObject {
         var s = NSMutableAttributedString(attributedString: other.content)
         if let cell = target.cell { s = NSMutableAttributedString(attributedString: s.settingBlocks([cell])) }
         let multi = s.string.contains("\n")
+        let same = Self.lastCopy?.editor.editor === self && Self.lastCopy?.data == data
+        var bookmarks: [Int: Bool] = [:], dropped: [NSRange] = []
+        for (m, at) in s.opaqueMarks() where !pastes(m, sameDocument: same, bookmarks: &bookmarks) { dropped.append(NSRange(location: at, length: 1)) }
+        dropped.reversed().forEach(s.deleteCharacters)
         var nums: [Int: Int] = [:], comments: [Int: Int] = [:]
         s.enumerateAttributes(in: NSRange(location: 0, length: s.length)) { a, r, _ in
             var a = a
@@ -643,7 +687,14 @@ final class Editor: NSObject, ObservableObject {
                 }
                 return comments[old]
             }
-            if let m = a[.attachment] as? FootnoteMark {
+            if !same {
+                // Position and effects refer to parts of the other document, and to names this one may not declare.
+                (a[.attachment] as? ImageAttachment)?.raw = nil
+                a[.scRunExtras] = (a[.scRunExtras] as? [String])?.filter { $0.hasPrefix("<w:") }
+                // Theme colors and fonts are another matter in another theme.
+                a[.scRunSource] = nil
+            }
+            if let m = a[.attachment] as? FootnoteMark, !m.isEndnote {
                 if var n = other.annotations.footnotes[m.id] {
                     n.isOriginal = false; n.edited = true
                     a[.attachment] = FootnoteMark.make(id: document.annotations.add(n))
@@ -652,6 +703,7 @@ final class Editor: NSObject, ObservableObject {
             if let c = a[.scCharacterStyle] as? String, document.styles.styles[c] == nil { a[.scCharacterStyle] = nil }
             s.setAttributes(a, range: r)
         }
+        if !same { s.footnoteMarks(endnotes: true).reversed().forEach { s.deleteCharacters(in: NSRange(location: $0.location, length: 1)) } }
         // A table must start in its own paragraph.
         if s.length > 0, s.attributes(at: 0, effectiveRange: nil).cell != nil, target.cell == nil,
            selection.location != paragraphRange(at: selection.location).location {
@@ -670,10 +722,10 @@ final class Editor: NSObject, ObservableObject {
     // MARK: Footnotes
 
     /// Text of a page's footnotes, each preceded by its number.
-    private func footnoteText(_ marks: [FootnoteMark]) -> NSAttributedString? {
+    private func noteText(_ marks: [FootnoteMark]) -> NSAttributedString? {
         let s = NSMutableAttributedString()
         for m in marks {
-            guard let n = document.annotations.footnotes[m.id] else { continue }
+            guard let n = m.isEndnote ? document.annotations.endnotes[m.id] : document.annotations.footnotes[m.id] else { continue }
             var a = n.text.length > 0 ? n.text.attributes(at: 0, effectiveRange: nil) : document.footnoteAttributes
             if s.length > 0 { s.append(NSAttributedString(string: "\n", attributes: s.attributes(at: s.length - 1, effectiveRange: nil).filter { $0.key != .attachment })) }
             a[.attachment] = nil
@@ -682,11 +734,25 @@ final class Editor: NSObject, ObservableObject {
             p.vertAlign = "superscript"; p.underline = "none"
             var raised = a
             p.apply(to: &raised)
-            s.append(NSAttributedString(string: "\(m.number)", attributes: raised))
+            s.append(NSAttributedString(string: m.label, attributes: raised))
             s.append(NSAttributedString(string: " ", attributes: a))
             s.append(n.text)
         }
         return s.length == 0 ? nil : s
+    }
+
+    private var shownEndnotes: (ids: [Int], page: PageSetup)?
+
+    private func layoutEndnotes(all: Bool) {
+        let marks = storage.footnoteMarks(endnotes: true)
+        if marks.isEmpty, shownEndnotes == nil { return }
+        for (i, m) in marks.enumerated() where m.mark.update(number: i + 1, format: document.endnoteFormat, attributes: storage.attributes(at: m.location, effectiveRange: nil)) {
+            layout.invalidateLayout(forCharacterRange: NSRange(location: m.location, length: 1), actualCharacterRange: nil)
+        }
+        let ids = marks.map(\.mark.id)
+        if !all, let shown = shownEndnotes, shown.ids == ids, shown.page == document.page { return }
+        shownEndnotes = marks.isEmpty ? nil : (ids, document.page)
+        pagesView.setEndnotes(noteText(marks.map(\.mark)))
     }
 
     private func marks(onPage i: Int) -> [FootnoteMark] {
@@ -695,7 +761,7 @@ final class Editor: NSObject, ObservableObject {
     }
 
     private func setReserve(_ marks: [FootnoteMark], page i: Int) {
-        pagesView.reserve(footnoteText(marks), page: i)
+        pagesView.reserve(noteText(marks), page: i)
         let r = pagesView.textRect(i)
         guard pageViews[i].frame != r else { return }
         pageViews[i].frame = r
@@ -705,6 +771,7 @@ final class Editor: NSObject, ObservableObject {
     /// Numbers the footnotes and gives each page room for its own. Pages are settled in order,
     /// so a reference pushed to the next page is dealt with there.
     private func layoutFootnotes(all: Bool = false) {
+        layoutEndnotes(all: all)
         let marks = storage.footnoteMarks()
         if marks.isEmpty, pagesView.footnotes.isEmpty { return }
         for (i, m) in marks.enumerated() where m.mark.update(number: i + 1, attributes: storage.attributes(at: m.location, effectiveRange: nil)) {
@@ -737,7 +804,7 @@ final class Editor: NSObject, ObservableObject {
         var shown: [Int: [Int]] = [:], texts: [Int: NSAttributedString] = [:]
         for i in pageViews.indices {
             let m = self.marks(onPage: i)
-            if !m.isEmpty { shown[i] = m.map(\.id); texts[i] = footnoteText(m) }
+            if !m.isEmpty { shown[i] = m.map(\.id); texts[i] = noteText(m) }
         }
         shownFootnotes = shown
         pagesView.footnotes = texts
@@ -787,8 +854,8 @@ final class Editor: NSObject, ObservableObject {
     private func refreshComments() {
         let items = storage.commentRanges().compactMap { id, r -> CommentItem? in
             guard let c = document.annotations.comments[id] else { return nil }
-            let quote = ns.substring(with: NSRange(location: r.location, length: min(r.length, 120)))
-                .replacingOccurrences(of: "\u{FFFC}", with: "").replacingOccurrences(of: "\n", with: " ")
+            let quote = storage.quote(NSRange(location: r.location, length: min(r.length, 120)))
+                .replacingOccurrences(of: "\n", with: " ")
             return CommentItem(id: id, comment: c, quote: quote)
         }
         if items != comments { comments = items }
@@ -964,6 +1031,7 @@ final class Editor: NSObject, ObservableObject {
                 let old = info.cells.first { $0.block.startingRow == oldR && $0.block.startingColumn == oldC }
                 let block = newBlock(table, r, c, like: old?.block ?? current)
                 if let old, r != fresh.row, c != fresh.column {
+                    block.control = (old.block as? DocxCell)?.control
                     out.append(storage.attributedSubstring(from: old.range).settingBlocks([block]))
                 } else { out.append(emptyCell(block, document.attributes(style: document.styles.defaultParagraphID))) }
             }
@@ -988,6 +1056,9 @@ final class Editor: NSObject, ObservableObject {
     }
 }
 
+/// Remembers where something was copied without keeping the document open.
+private struct WeakEditor { weak var editor: Editor? }
+
 // MARK: - Delegates
 
 extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTextStorageDelegate, NSTextViewDelegate {
@@ -1001,7 +1072,12 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
                l.textContainer(forGlyphAt: l.numberOfGlyphs - 1, effectiveRange: nil, withoutAdditionalLayout: true) === c { return }
             // Two consecutive empty pages mean something fits on no page: stop adding more.
             let empty = l.textContainers.suffix(2).filter { l.glyphRange(forBoundingRectWithoutAdditionalLayout: NSRect(origin: .zero, size: $0.size), in: $0).length == 0 }
-            if pageViews.count > 2, empty.count == 2 { return }
+            if pageViews.count > 2, empty.count == 2 {
+                // Without room for the rest, the text system would keep asking for it.
+                overflows = true
+                l.textContainers.last?.size.height = 1_000_000
+                return
+            }
             addPage()
         }
         if !trimScheduled {
@@ -1011,6 +1087,24 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
                 self?.trimPages()
             }
         }
+    }
+
+    /// A section that starts on a new page ends the current one.
+    func layoutManager(_ l: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction, forControlCharacterAt i: Int) -> NSLayoutManager.ControlCharacterAction {
+        guard action.contains(.paragraphBreak), i < storage.length, storage.attribute(.scSection, at: i, effectiveRange: nil) != nil,
+              startsNewPage(after: i) else { return action }
+        return .containerBreak
+    }
+
+    /// The type of break is a property of the section that follows it.
+    private func startsNewPage(after i: Int) -> Bool {
+        let rest = NSRange(location: i + 1, length: storage.length - i - 1)
+        var next: String?
+        storage.enumerateAttribute(.scSection, in: rest) { v, _, stop in
+            if let v = v as? String { next = v; stop.pointee = true }
+        }
+        let type = next.map { Templates.sectionType($0) } ?? document.lastSectionType
+        return type != "continuous" && type != "nextColumn"
     }
 
     func textView(_ v: NSTextView, shouldChangeTextInRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
@@ -1034,6 +1128,10 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     }
 
     func textDidChange(_ notification: Notification) {
+        if overflows, let v = pageViews.last {
+            overflows = false
+            v.textContainer?.size = pagesView.textRect(pageViews.count - 1).size
+        }
         if storage.isLastParagraphEmpty { if trailing == nil { captureTrailing() } } else { trailing = nil }
         trimPages()
         markNextInsertion = false
@@ -1067,6 +1165,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     private func leaveLink() {
         let at = selection.location
         // New text is marked when it is inserted, or not at all.
+        for k in [NSAttributedString.Key.scSection, .scTab] where text.typingAttributes[k] != nil { text.typingAttributes[k] = nil }
         if text.typingAttributes[.scRevision] != nil { text.typingAttributes[.scRevision] = nil }
         // Text typed at the end of a comment's range is not part of it.
         if selection.length == 0, let own = text.typingAttributes[.scComments] as? [Int] {
@@ -1081,11 +1180,17 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     }
 
     func textView(_ v: NSTextView, doubleClickedOn cell: any NSTextAttachmentCellProtocol, in rect: NSRect, at index: Int) {
-        if let m = storage.attribute(.attachment, at: index, effectiveRange: nil) as? FootnoteMark { onOpenFootnote(m.id) }
+        if let m = storage.attribute(.attachment, at: index, effectiveRange: nil) as? FootnoteMark, !m.isEndnote { onOpenFootnote(m.id) }
     }
 
     /// An untrusted document must not be able to open local files or other applications.
     func textView(_ v: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let name = link as? String, name.hasPrefix("#") {
+            if let at = storage.opaqueMarks().first(where: { $0.mark.role == .open(.bookmark) && "#" + $0.mark.name == name })?.location {
+                select(NSRange(location: at + 1, length: 0))
+            } else { NSSound.beep() }
+            return true
+        }
         let url = link as? URL ?? (link as? String).flatMap(URL.init(string:))
         if let url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) } else { NSSound.beep() }
         return true

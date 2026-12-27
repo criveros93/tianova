@@ -118,6 +118,8 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
 
     // MARK: Insert
 
+    @objc func insertContents(_ s: Any?) { editor.insertTableOfContents(); focusText() }
+    @objc func updateContents(_ s: Any?) { editor.updateTablesOfContents() }
     @objc func insertPageBreak(_ s: Any?) { editor.insertPageBreak() }
 
     @objc func insertImage(_ sender: Any?) {
@@ -304,7 +306,8 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         case #selector(toggleTracking): i.state = editor.isTracking ? .on : .off
         case #selector(acceptChange), #selector(rejectChange): return editor.currentChange != nil
         case #selector(acceptAllChanges), #selector(rejectAllChanges), #selector(nextChange), #selector(previousChange): return !editor.changes.isEmpty
-        case #selector(insertTable), #selector(insertPageBreak): return !s.inTable
+        case #selector(updateContents): return editor.hasTableOfContents
+        case #selector(insertTable), #selector(insertPageBreak), #selector(insertContents): return !s.inTable
         case #selector(addRow), #selector(addColumn), #selector(deleteRow), #selector(deleteColumn): return editor.canEditTableStructure
         case #selector(deleteTable): return s.inTable
         default: break

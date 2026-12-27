@@ -14,6 +14,12 @@ enum Templates {
         return e
     }
 
+    /// How a section begins, read from its XML: "nextPage" unless it says otherwise.
+    static func sectionType(_ xml: String) -> String {
+        guard let r = xml.range(of: "<w:type\\b[^>]*w:val=\"\\w+", options: .regularExpression) else { return "nextPage" }
+        return xml[r].components(separatedBy: "\"").last ?? "nextPage"
+    }
+
     static var styleElements: [XMLElement] {
         try! XMLDocument(xmlString: styles, options: [.nodePreserveWhitespace]).rootElement()!.all("style")
     }

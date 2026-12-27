@@ -124,6 +124,14 @@ final class StyleSheet {
         return new
     }
 
+    /// Adds a style the document lacks and returns its id.
+    func add(xml: String) -> String {
+        let s = StyleDef(Templates.fragment(xml), theme: theme)!
+        add(s)
+        addedXML.append(xml)
+        return s.id
+    }
+
     func next(after id: String) -> String { styles[id]?.next.flatMap { styles[$0] == nil ? nil : $0 } ?? id }
 
     /// Entries for the style picker: built-ins first, then the document's own quick styles.

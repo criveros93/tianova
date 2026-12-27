@@ -11,16 +11,23 @@ final class Reader {
     private let pageFields: Bool
     /// Notes and comments the body may refer to; empty for headers and for the notes themselves.
     private let annotations: Annotations
-    /// Only the body shows tracked changes.
-    private let tracksChanges: Bool
+    /// The body shows tracked changes and keeps everything Scriptian can't edit as opaque marks.
+    private let isBody: Bool
+    private var paragraphStart = 0
+    private var firstRun: XMLElement?
+    /// Marks found between paragraphs, waiting for the next one.
+    private var pending: [OpaqueMark] = []
+    private struct OpenField { var raw = "", instruction = "", group = OpaqueMark.newGroup(), nested = 0, inResult = false, start = 0 }
+    private var openFields: [OpenField] = []
+    private var openBookmarks: [String: Int] = [:]
     private var revision = Revision()
     private var openComments: [Int: Int] = [:]
     private var anchored = Set<Int>()
     /// Complex fields being read, innermost last. `hidden` skips a result that a tag replaces.
     private var fields: [(instruction: String, inResult: Bool, hidden: Bool)] = []
 
-    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false, annotations: Annotations = Annotations(), tracksChanges: Bool = false) {
-        self.tracksChanges = tracksChanges
+    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false, annotations: Annotations = Annotations(), isBody: Bool = false) {
+        self.isBody = isBody
         self.annotations = annotations
         self.pageFields = pageFields
         self.package = package; self.part = part; self.styles = styles; self.numbering = numbering
@@ -29,6 +36,8 @@ final class Reader {
 
     func read(_ body: XMLElement) -> (NSAttributedString, Attributes) {
         blocks(body, cell: nil)
+        flushPending()
+        if !openFields.isEmpty { losses.insert("unfinished fields") }
         for id in openComments.keys { closeComment(id) }
         var trailing: Attributes = [:]
         let end = out.length - 1
@@ -51,17 +60,149 @@ final class Reader {
             switch e.localName {
             case "p": paragraph(e, cell)
             case "tbl":
-                if cell != nil { losses.insert("nested tables"); e.descendants("tc").forEach { blocks($0, cell: cell) } }
+                if cell != nil, isBody { block(e, cell) }
+                else if cell != nil { losses.insert("nested tables"); e.descendants("tc").forEach { blocks($0, cell: cell) } }
                 else { table(e) }
             case "sdt":
-                contentControl(e)
-                if let c = e.first("sdtContent") { blocks(c, cell: cell) }
+                guard let c = e.first("sdtContent") else { continue }
+                let content = c.elements.filter { ["p", "tbl", "sdt"].contains($0.localName) }
+                if isBody, content.first?.localName == "p", content.last?.localName == "p" {
+                    let open = controlMark(e, .blockControl), start = out.length
+                    pending.append(open)
+                    blocks(c, cell: cell)
+                    // Up to the last line break, which is where the closing mark goes.
+                    open.original = (out.string as NSString).substring(with: NSRange(location: start, length: max(0, out.length - 1 - start))).replacingOccurrences(of: "\u{FFFC}", with: "")
+                    insertBeforeBreak(OpaqueMark.make("</w:sdtContent></w:sdt>", .close(.blockControl), group: open.group))
+                } else { contentControl(e); blocks(c, cell: cell) }
             case "customXml": losses.insert("custom XML"); blocks(e, cell: cell)
+            case "bookmarkStart" where isBody, "bookmarkEnd" where isBody: bookmark(e).map { pending.append($0) }
+            case "altChunk" where isBody, "oMathPara" where isBody, "oMath" where isBody: block(e, cell)
             case "ins", "moveTo", "del", "moveFrom": tracked(e) { blocks(e, cell: cell) }
             case "sectPr", "tcPr", "tblPr", "trPr": break
             default: ignore(e)
             }
         }
+    }
+
+    // MARK: Opaque marks
+
+    /// XML of an element, with the namespaces declared between it and the root.
+    private func raw(_ e: XMLElement) -> String {
+        var missing: [String: XMLNode] = [:]
+        let own = Set((e.namespaces ?? []).map { $0.name ?? "" })
+        var up = e.parent as? XMLElement
+        while let p = up, p.parent is XMLElement {
+            for n in p.namespaces ?? [] where missing[n.name ?? ""] == nil && !own.contains(n.name ?? "") { missing[n.name ?? ""] = n }
+            up = p.parent as? XMLElement
+        }
+        guard !missing.isEmpty, let c = e.copy() as? XMLElement else { return e.xmlString }
+        missing.values.forEach { c.addNamespace($0.copy() as! XMLNode) }
+        return c.xmlString
+    }
+
+    private func controlMark(_ e: XMLElement, _ family: OpaqueMark.Family) -> OpaqueMark {
+        let start = "<w:sdt>" + [e.first("sdtPr"), e.first("sdtEndPr")].compactMap { $0.map(raw) }.joined() + "<w:sdtContent>"
+        return OpaqueMark.make(start, .open(family), group: OpaqueMark.newGroup())
+    }
+
+    private func bookmark(_ e: XMLElement) -> OpaqueMark? {
+        let id = e.attr("id") ?? ""
+        if e.localName == "bookmarkEnd" { return openBookmarks.removeValue(forKey: id).map { OpaqueMark.make(raw(e), .close(.bookmark), group: $0) } }
+        // Word's own note of where the insertion point was.
+        guard let name = e.attr("name"), name != "_GoBack" else { return nil }
+        let group = OpaqueMark.newGroup()
+        openBookmarks[id] = group
+        return OpaqueMark.make(raw(e), .open(.bookmark), group: group, name: name)
+    }
+
+    /// Places an invisible mark that looks like its surroundings, so that text typed next to it does too.
+    private func place(_ m: OpaqueMark, _ para: Attributes, _ id: String, link: Any? = nil) {
+        var a = out.length > paragraphStart ? out.attributes(at: out.length - 1, effectiveRange: nil) : runAttributes(firstRun?.first("rPr"), para, id)
+        for k in [NSAttributedString.Key.scField, .scImageAlt, .scTab] { a[k] = nil }
+        a[.link] = link
+        a[.scRevision] = revision.isEmpty ? nil : revision
+        a[.attachment] = m
+        out.append(NSAttributedString(string: "\u{FFFC}", attributes: a))
+    }
+
+    private func insertBeforeBreak(_ m: OpaqueMark) {
+        guard out.length > 0 else { return }
+        var a = out.attributes(at: out.length - 1, effectiveRange: nil)
+        a[.scSection] = nil
+        a[.attachment] = m
+        out.insert(NSAttributedString(string: "\u{FFFC}", attributes: a), at: out.length - 1)
+    }
+
+    /// Marks after the last paragraph go at its end.
+    private func flushPending() {
+        guard out.length > 0, out.attributes(at: out.length - 1, effectiveRange: nil).cell == nil else { return }
+        pending.forEach(insertBeforeBreak)
+        pending = []
+    }
+
+    /// Something that stands between paragraphs gets one of its own.
+    private func block(_ e: XMLElement, _ cell: DocxCell?) {
+        var a: Attributes = [.scParagraphStyle: styles.defaultParagraphID]
+        if let cell { a.setBlocks([cell]) }
+        styles.paragraph(styles.defaultParagraphID, list: nil, numbering: numbering).apply(to: &a)
+        a = runAttributes(nil, a, styles.defaultParagraphID)
+        var b = a
+        b[.attachment] = OpaqueMark.make(raw(e), .block, look: OpaqueMark.look(of: e))
+        out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
+        out.append(NSAttributedString(string: "\n", attributes: a))
+    }
+
+    /// Keeps an element of a line as it came. Returns false if there is no need to.
+    private func keep(_ e: XMLElement, _ a: Attributes, inRun: Bool) -> Bool {
+        let n = e.localName ?? ""
+        let known = ["proofErr", "lastRenderedPageBreak", "permStart", "permEnd", "rPr", "pPr", "footnoteRef", "endnoteRef", "annotationRef",
+                     "commentRangeStart", "commentRangeEnd", "commentReference", "footnoteReference", "endnoteReference"]
+        guard isBody, !known.contains(n), !n.hasPrefix("move"), !n.hasPrefix("customXml") else { return false }
+        let visible = ["drawing", "pict", "object", "AlternateContent"].contains(n) || n.hasPrefix("oMath") || !e.descendants("t").isEmpty
+        var b = a
+        b[.attachment] = OpaqueMark.make(raw(e), visible ? .object : .point, inRun: inRun, look: visible ? OpaqueMark.look(of: e) : nil)
+        out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
+        return true
+    }
+
+    /// Follows complex fields. Returns true if the element belongs to one rather than to the text.
+    private func field(_ e: XMLElement, in r: XMLElement, _ para: Attributes, _ id: String, link: Any?) -> Bool {
+        let type = e.localName == "fldChar" ? e.attr("fldCharType") : nil
+        // While an instruction is being read everything is part of it, other fields included.
+        let reading = openFields.last.map { !$0.inResult } ?? false
+        guard reading || type != nil || ["instrText", "delInstrText"].contains(e.localName) else { return false }
+        guard reading || type == "begin" || !openFields.isEmpty else { return true }
+        let xml = "<w:r>" + (r.first("rPr").map(raw) ?? "") + raw(e).replacingOccurrences(of: "w:delInstrText", with: "w:instrText") + "</w:r>"
+        if !reading, type == "begin" { openFields.append(OpenField(raw: xml)); return true }
+        var f = openFields.removeLast()
+        if reading {
+            f.raw += xml
+            switch type {
+            case "begin": f.nested += 1
+            case "separate" where f.nested == 0:
+                f.inResult = true
+                f.start = out.length
+                place(OpaqueMark.make(f.raw, .open(.field), group: f.group, name: f.instruction), para, id, link: link)
+            case "end":
+                if f.nested > 0 { f.nested -= 1 } else { place(OpaqueMark.make(f.raw, .point, name: f.instruction), para, id, link: link); return true }
+            case nil where f.nested == 0: f.instruction += e.text
+            default: break
+            }
+        } else if type == "end" {
+            if out.length == f.start + 1 {
+                // A field with an empty result: nothing to wrap.
+                out.deleteCharacters(in: NSRange(location: f.start, length: 1))
+                place(OpaqueMark.make(f.raw + xml, .point, name: f.instruction), para, id, link: link)
+            } else { place(OpaqueMark.make(xml, .close(.field), group: f.group), para, id, link: link) }
+            return true
+        }
+        openFields.append(f)
+        return true
+    }
+
+    static func fieldRuns(_ instruction: String) -> (open: String, close: String) {
+        let run = { (type: String) in "<w:r><w:fldChar w:fldCharType=\"\(type)\"/></w:r>" }
+        return (run("begin") + "<w:r><w:instrText xml:space=\"preserve\">\(instruction.xmlEscaped)</w:instrText></w:r>" + run("separate"), run("end"))
     }
 
     /// Marks with no visible effect can be dropped; everything else is reported as a loss.
@@ -84,7 +225,7 @@ final class Reader {
         case "oMath", "oMathPara": losses.insert("equations")
         case "pict", "object", "drawing", "AlternateContent": losses.insert("shapes, charts or objects")
         // Moves are read as an insertion plus a deletion, which is what they amount to.
-        case let n where n.hasPrefix("move") && tracksChanges: break
+        case let n where n.hasPrefix("move") && isBody: break
         case let n where n.hasPrefix("move") || n == "delText" || n.hasPrefix("customXml"): losses.insert("tracked changes")
         default: losses.insert("unrecognized elements (\(e.localName ?? "?"))")
         }
@@ -105,7 +246,7 @@ final class Reader {
 
     private func tracked(_ e: XMLElement, _ read: () -> Void) {
         let deletion = e.localName == "del" || e.localName == "moveFrom"
-        guard tracksChanges else {
+        guard isBody else {
             losses.insert("tracked changes")
             if !deletion { read() }
             return
@@ -126,9 +267,10 @@ final class Reader {
         var kept: [String] = []
         for e in props?.elements ?? [] where !known.contains(e.localName ?? "") {
             switch e.localName ?? "" {
-            case "ins", "del", "moveFrom", "moveTo": if !tracksChanges { losses.insert("tracked changes") }
+            case "ins", "del", "moveFrom", "moveTo": if !isBody { losses.insert("tracked changes") }
             default:
                 if e.prefix == "w" { kept.append(e.xmlString) }
+                else if isBody { kept.append(raw(e)) }
                 else if e.localName != "ligatures" { losses.insert("text effects") }
             }
         }
@@ -138,7 +280,7 @@ final class Reader {
     private func paragraph(_ p: XMLElement, _ cell: DocxCell?) {
         let pPr = p.first("pPr")
         let id = pPr?.first("pStyle")?.attr("val").flatMap { styles.styles[$0] == nil ? nil : $0 } ?? styles.defaultParagraphID
-        if pPr?.first("sectPr") != nil { losses.insert("multiple sections") }
+        if pPr?.first("sectPr") != nil, !isBody || cell != nil { losses.insert("multiple sections") }
 
         let direct = ParaProps(xml: pPr)
         let own = styles.paragraph(id, list: nil, numbering: numbering)
@@ -147,16 +289,23 @@ final class Reader {
         if let cell { a.setBlocks([cell]) }
         styles.paragraph(id, list: (num, level), numbering: numbering).merging(direct).apply(to: &a)
         a[.scParagraphExtras] = extras(pPr, known: ParaProps.known)
+        let source = (pPr?.elements ?? []).filter { ["jc", "tabs", "ind", "spacing"].contains($0.localName) }.map(\.xmlString)
+        a[.scParagraphSource] = source.isEmpty ? nil : Source(props: ParaProps(a), raw: source)
 
         if let b = pPr?.first("pageBreakBefore"), onOff(b) == true, out.length > 0 {
             out.append(NSAttributedString(string: "\u{0C}", attributes: runAttributes(nil, a, id)))
         }
+        paragraphStart = out.length
+        firstRun = p.descendants("r").first { $0.first("t") != nil }
+        pending.forEach { place($0, a, id) }
+        pending = []
         inline(p, a, id, link: nil)
         // The paragraph mark carries its own formatting, and can be inserted or deleted by itself.
         var mark = runAttributes(pPr?.first("rPr"), a, id)
-        if tracksChanges {
+        if isBody {
             let r = (pPr?.first("rPr")?.elements ?? []).filter { ["ins", "del", "moveFrom", "moveTo"].contains($0.localName) }.reduce(revision, Self.merge)
             mark[.scRevision] = r.isEmpty ? nil : r
+            if cell == nil { mark[.scSection] = pPr?.first("sectPr").map(raw) }
         }
         out.append(NSAttributedString(string: "\n", attributes: mark))
     }
@@ -167,6 +316,8 @@ final class Reader {
         styles.run(id, character: c).merging(RunProps(xml: rPr, theme: styles.theme)).apply(to: &a)
         a[.scCharacterStyle] = c
         a[.scRunExtras] = extras(rPr, known: RunProps.known)
+        let source = (rPr?.elements ?? []).filter { $0.prefix == "w" && $0.localName != "rStyle" && RunProps.known.contains($0.localName ?? "") }.map(\.xmlString)
+        a[.scRunSource] = source.isEmpty ? nil : Source(props: RunProps(a), raw: source)
         a[.scRevision] = revision.isEmpty ? nil : revision
         return a
     }
@@ -180,7 +331,7 @@ final class Reader {
             case "hyperlink":
                 var target = e.attr("id").flatMap { rels[$0] }?.target
                 if let anchor = e.attr("anchor") {
-                    if target == nil { losses.insert("internal links") } else { target! += "#" + anchor }
+                    target = (target ?? "") + "#" + anchor
                 }
                 inline(e, para, id, link: target)
             case "ins", "moveTo", "del", "moveFrom": tracked(e) { inline(e, para, id, link: link) }
@@ -189,11 +340,31 @@ final class Reader {
             case "fldSimple" where pageFields && PageField.isSupported(e.attr("instr") ?? ""):
                 let a = runAttributes(e.first("r")?.first("rPr"), para, id)
                 out.append(PageField.make(e.attr("instr")!.trimmingCharacters(in: .whitespaces), a))
+            case "fldSimple" where isBody:
+                if openFields.last?.inResult == false { openFields[openFields.count - 1].raw += raw(e); continue }
+                let instruction = e.attr("instr") ?? "", xml = Self.fieldRuns(instruction), group = OpaqueMark.newGroup(), start = out.length
+                place(OpaqueMark.make(xml.open, .open(.field), group: group, name: instruction), para, id, link: link)
+                inline(e, para, id, link: link)
+                if out.length == start + 1 {
+                    out.deleteCharacters(in: NSRange(location: start, length: 1))
+                    place(OpaqueMark.make(xml.open + xml.close, .point, name: instruction), para, id, link: link)
+                } else { place(OpaqueMark.make(xml.close, .close(.field), group: group), para, id, link: link) }
+            case "bookmarkStart" where isBody, "bookmarkEnd" where isBody: bookmark(e).map { place($0, para, id, link: link) }
+            case "sdt" where isBody:
+                guard let c = e.first("sdtContent") else { continue }
+                let open = controlMark(e, .control), start = out.length + 1
+                place(open, para, id, link: link)
+                inline(c, para, id, link: link)
+                open.original = (out.string as NSString).substring(from: start).replacingOccurrences(of: "\u{FFFC}", with: "")
+                place(OpaqueMark.make("</w:sdtContent></w:sdt>", .close(.control), group: open.group), para, id, link: link)
             case "fldSimple": losses.insert("fields (tables of contents, dates, references)"); inline(e, para, id, link: link)
             case "sdt":
                 contentControl(e)
                 if let c = e.first("sdtContent") { inline(c, para, id, link: link) }
-            default: ignore(e)
+            default:
+                var a = runAttributes(e.descendants("rPr").first { $0.prefix == "w" } ?? firstRun?.first("rPr"), para, id)
+                a[.link] = link
+                if !keep(e, a, inRun: false) { ignore(e) }
             }
         }
     }
@@ -223,23 +394,30 @@ final class Reader {
 
     private func run(_ r: XMLElement, _ para: Attributes, _ id: String, link: String?) {
         var a = runAttributes(r.first("rPr"), para, id)
-        if let link { a[.link] = URL(string: link) ?? link }
+        // Bookmark names stay as text: a URL would escape them.
+        if let link { a[.link] = link.hasPrefix("#") ? link : URL(string: link) ?? link }
         func add(_ s: String, _ a: Attributes) { out.append(NSAttributedString(string: s, attributes: a)) }
 
         for e in r.elements {
+            if isBody, e.localName != "rPr", field(e, in: r, para, id, link: a[.link]) { continue }
             if pageFields {
                 if e.localName == "fldChar" { fieldMark(e.attr("fldCharType"), a); continue }
-                if e.localName == "instrText", !fields.isEmpty { fields[fields.count - 1].instruction += e.stringValue ?? ""; continue }
+                if e.localName == "instrText", !fields.isEmpty { fields[fields.count - 1].instruction += e.text; continue }
                 if fields.contains(where: \.hidden) { continue }
             }
             switch e.localName {
             case "t", "delText":
-                add((e.stringValue ?? "").components(separatedBy: .newlines).joined(separator: " "), a)
-            case "tab", "ptab": add("\t", a)
+                add(e.text.components(separatedBy: .newlines).joined(separator: " "), a)
+            case "tab": add("\t", a)
+            case "ptab":
+                var b = a
+                b[.scTab] = e.xmlString
+                add("\t", b)
             case "cr": add("\u{2028}", a)
             case "br":
                 switch e.attr("type") {
                 case "page": add("\u{0C}", a)
+                case "column" where isBody: _ = keep(e, a, inRun: true)
                 case "column": losses.insert("column breaks"); add("\u{2028}", a)
                 default: add("\u{2028}", a)
                 }
@@ -251,34 +429,54 @@ final class Reader {
                 p.fontName = e.attr("font") ?? p.fontName
                 p.apply(to: &b)
                 add(String(Character(c)), b)
-            case "drawing": image(e, a)
+            case "drawing": image(e, a, whole: e)
+            case "endnoteReference" where annotations.endnotes[e.attr("id").flatMap(Int.init) ?? -1] != nil:
+                if ["1", "true", "on"].contains(e.attr("customMarkFollows") ?? "") { losses.insert("custom endnote marks") }
+                var b = a
+                b[.attachment] = FootnoteMark.make(id: Int(e.attr("id")!)!, isEndnote: true)
+                add("\u{FFFC}", b)
             case "footnoteReference" where annotations.footnotes[e.attr("id").flatMap(Int.init) ?? -1] != nil:
                 if ["1", "true", "on"].contains(e.attr("customMarkFollows") ?? "") { losses.insert("custom footnote marks") }
                 var b = a
                 b[.attachment] = FootnoteMark.make(id: Int(e.attr("id")!)!)
                 add("\u{FFFC}", b)
             case "AlternateContent":
-                if let d = e.first("Choice")?.first("drawing"), !d.descendants("pic").isEmpty { image(d, a) } else { ignore(e) }
-            default: ignore(e)
+                if let d = e.first("Choice")?.first("drawing"), !d.descendants("pic").isEmpty { image(d, a, whole: e) }
+                else if !keep(e, a, inRun: true) { ignore(e) }
+            default: if !keep(e, a, inRun: true) { ignore(e) }
             }
         }
     }
 
-    private func image(_ drawing: XMLElement, _ a: Attributes) {
-        guard let frame = drawing.elements.first, let blip = drawing.descendants("blip").first,
+    /// `whole` is the element to keep: the drawing or the alternatives it is part of.
+    private func image(_ drawing: XMLElement, _ a: Attributes, whole: XMLElement) {
+        let simple = drawing.descendants("pic").count == 1 && drawing.descendants("wsp").isEmpty
+        guard !isBody || simple, let frame = drawing.elements.first, let blip = drawing.descendants("blip").first,
               let rel = blip.attr("embed").flatMap({ rels[$0] }), !rel.external,
               let data = package.zip[OOXMLPackage.resolve(rel.target, from: part)]
-        else { losses.insert("shapes, charts or objects"); return }
-        if frame.localName == "anchor" { losses.insert("floating image positions") }
-        if drawing.descendants("pic").count > 1 { losses.insert("shapes, charts or objects") }
-        if drawing.descendants("srcRect").first?.attributes?.isEmpty == false { losses.insert("image cropping") }
-        if let rot = drawing.descendants("xfrm").first?.attr("rot"), rot != "0" { losses.insert("image rotation") }
+        else {
+            if !keep(whole, a, inRun: true) { losses.insert("shapes, charts or objects") }
+            return
+        }
+        let crop = drawing.descendants("srcRect").first
+        if !isBody {
+            if frame.localName == "anchor" { losses.insert("floating image positions") }
+            if !simple { losses.insert("shapes, charts or objects") }
+            if crop?.attributes?.isEmpty == false { losses.insert("image cropping") }
+            if let rot = drawing.descendants("xfrm").first?.attr("rot"), rot != "0" { losses.insert("image rotation") }
+        }
 
         let extent = frame.first("extent")
         let emu = { (s: String?) in s.flatMap(Double.init).map { CGFloat($0) / 12_700 } }
         let size = emu(extent?.attr("cx")).flatMap { w in emu(extent?.attr("cy")).map { NSSize(width: w, height: $0) } }
         var b = a
-        b[.attachment] = ImageAttachment.make(data, name: (rel.target as NSString).lastPathComponent, size: size)
+        let image = ImageAttachment.make(data, name: (rel.target as NSString).lastPathComponent, size: size)
+        if isBody {
+            image.raw = raw(whole)
+            let side = { (k: String) in CGFloat(crop?.attr(k).flatMap(Double.init) ?? 0) / 100_000 }
+            image.showCropped(left: side("l"), top: side("t"), right: side("r"), bottom: side("b"))
+        }
+        b[.attachment] = image
         b[.scImageAlt] = frame.first("docPr")?.attr("descr")
         out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
     }
@@ -287,7 +485,6 @@ final class Reader {
 
     private func table(_ t: XMLElement) {
         let tblPr = t.first("tblPr")
-        if tblPr?.first("tblpPr") != nil { losses.insert("floating table positions") }
         let rows = t.elements.flatMap { e -> [XMLElement] in
             if e.localName == "tr" { return [e] }
             if ["sdt", "ins", "customXml"].contains(e.localName) { losses.insert("content controls"); return e.descendants("tr") }
@@ -295,19 +492,38 @@ final class Reader {
         }
         func int(_ e: XMLElement?) -> Int? { e?.attr("val").flatMap(Int.init) }
 
-        struct Cell { var xml: XMLElement; var row, column, span: Int; var rowSpan = 1; var tr: XMLElement? }
+        struct Cell { var xml: XMLElement; var row, column, span: Int; var rowSpan = 1; var tr: XMLElement?; var marks: [XMLElement] = []; var control: XMLElement? }
+        let isMark = { (e: XMLElement) in ["bookmarkStart", "bookmarkEnd"].contains(e.localName) }
+        // Bookmarks between rows and cells move into the next cell.
+        var marks: [XMLElement] = []
+        let marked = Set(t.elements.filter(isMark))
         var cells: [Cell] = [], open: [Int: Int] = [:], columns = 0
         for (r, tr) in rows.enumerated() {
+            if isBody, !marked.isEmpty {
+                let from = r == 0 ? -1 : rows[r - 1].index
+                marks += marked.filter { $0.index > from && $0.index < tr.index && tr.parent === t }.sorted { $0.index < $1.index }
+            }
             var c = int(tr.first("trPr")?.first("gridBefore")) ?? 0
-            for tc in tr.elements where tc.localName == "tc" || tc.localName == "sdt" {
-                guard let tc = tc.localName == "tc" ? tc : tc.descendants("tc").first else { continue }
+            for tc in tr.elements where tc.localName == "tc" || tc.localName == "sdt" || isMark(tc) {
+                if isMark(tc) { marks.append(tc); continue }
+                let inside = tc.localName == "tc" ? [tc] : tc.descendants("tc").filter { cell in
+                    // Cells of tables further in are not this row's.
+                    var up = cell.parent
+                    while let p = up, p !== tc { if p.localName == "tc" { return false }; up = p.parent }
+                    return true
+                }
+                if tc.localName == "sdt", inside.count != 1 || inside.first?.parent?.parent !== tc { losses.insert("content controls") }
+                let control = tc.localName == "sdt" && inside.count == 1 && inside[0].parent?.parent === tc ? tc : nil
+                for tc in inside {
                 let pr = tc.first("tcPr"), span = max(1, int(pr?.first("gridSpan")) ?? 1)
                 let merge = pr?.first("vMerge").map { $0.attr("val") ?? "continue" }
                 if merge == "continue", let i = open[c] { cells[i].rowSpan += 1 } else {
-                    cells.append(Cell(xml: tc, row: r, column: c, span: span, tr: tr.first("trPr")))
+                    cells.append(Cell(xml: tc, row: r, column: c, span: span, tr: tr.first("trPr"), marks: marks, control: control))
+                    marks = []
                     open[c] = merge == "restart" ? cells.count - 1 : nil
                 }
                 c += span
+                }
             }
             columns = max(columns, c)
         }
@@ -350,7 +566,13 @@ final class Reader {
             block.rawExtras = extras(pr, known: ["tcW", "gridSpan", "vMerge"]) ?? []
             block.rowProperties = c.tr?.xmlString
             let start = out.length
+            if isBody { pending += c.marks.compactMap(bookmark) }
             blocks(c.xml, cell: block)
+            // Marks after the last paragraph of a cell stay in the cell.
+            if out.length > start { pending.forEach(insertBeforeBreak); pending = [] }
+            if isBody, let control = c.control {
+                block.control = (controlMark(control, .control).raw, out.attributedSubstring(from: NSRange(location: start, length: out.length - start)).string.replacingOccurrences(of: "\u{FFFC}", with: ""))
+            } else if c.control != nil { losses.insert("content controls") }
             if out.length == start { paragraph(Templates.fragment("<w:p/>"), block) }
         }
     }
@@ -361,6 +583,17 @@ final class Reader {
 final class ImageAttachment: NSTextAttachment {
     private(set) var original = Data()
     private(set) var name = ""
+    /// Original XML, with position, cropping, effects… It is written back as long as it is there.
+    var raw: String?
+
+    /// Shows only part of the image. Sides are fractions to leave out.
+    func showCropped(left: CGFloat, top: CGFloat, right: CGFloat, bottom: CGFloat) {
+        guard let whole = image, left + top + right + bottom != 0, left + right < 1, top + bottom < 1 else { return }
+        let s = whole.size, size = bounds.size
+        let part = NSRect(x: left * s.width, y: bottom * s.height, width: (1 - left - right) * s.width, height: (1 - top - bottom) * s.height)
+        image = NSImage(size: part.size, flipped: false) { r in whole.draw(in: r, from: part, operation: .sourceOver, fraction: 1); return true }
+        bounds.size = size
+    }
 
     static func make(_ data: Data, name: String, size: NSSize?) -> ImageAttachment {
         let a = ImageAttachment(data: nil, ofType: nil)

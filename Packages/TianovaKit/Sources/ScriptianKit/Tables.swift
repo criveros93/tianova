@@ -10,6 +10,8 @@ final class DocxTable: NSTextTable {
 final class DocxCell: NSTextTableBlock {
     var rawExtras: [String] = []
     var rowProperties: String?
+    /// Content control around the whole cell, and the text it held.
+    var control: (raw: String, text: String)?
 
     static let edges: [NSRectEdge] = [.minX, .minY, .maxX, .maxY]
     static let paddingX: CGFloat = 5.4

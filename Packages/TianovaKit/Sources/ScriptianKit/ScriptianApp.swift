@@ -98,6 +98,8 @@ public enum ScriptianApp {
                     item("Bottom Right", #selector(W.insertPageNumber(_:)), tag: 1),
                     item("Top Right", #selector(W.insertPageNumber(_:)), tag: 2),
                 ]), line(),
+                item("Table of Contents", #selector(W.insertContents(_:))),
+                item("Update Table of Contents", #selector(W.updateContents(_:)), "u", [.command, .option]), line(),
                 item("Page Break", #selector(W.insertPageBreak(_:)), "\r"),
             ]),
             menu("Format", [

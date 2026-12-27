@@ -66,7 +66,7 @@ final class DocxTests: XCTestCase {
                                    color: "FF0000", background: "FFFF00", vertAlign: "superscript"))
         let saved = try d.resaved()
         let xml = try bodyXML(saved)
-        for s in ["<w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/>", "<w:keepNext", "w:leader=\"dot\"", "w:hanging=\"360\"",
+        for s in ["<w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"", "<w:keepNext", "w:leader=\"dot\"", "w:hanging=\"360\"",
                   "w:line=\"360\" w:lineRule=\"exact\"", "<w:caps", "w:ascii=\"Calibri\"", "a &lt;b&gt; "] { XCTAssertTrue(xml.contains(s), s) }
         XCTAssertFalse(xml.contains("<w:sz w:val=\"36\""), "inherited style properties are not repeated")
         // Saving again changes nothing.

@@ -10,9 +10,12 @@ extension NSAttributedString.Key {
     static let scRunExtras = Self("ScriptianRunExtras")             // [String]
     static let scFontName = Self("ScriptianFontName")               // String: original font, not installed
     static let scBaseSize = Self("ScriptianBaseSize")               // CGFloat: actual size of super/subscripts
+    static let scRunSource = Self("ScriptianRunSource")             // Source<RunProps>
+    static let scParagraphSource = Self("ScriptianParagraphSource") // Source<ParaProps>
+    static let scTab = Self("ScriptianTab")                         // String: XML of a tab relative to the margins
     static let scImageAlt = Self("ScriptianImageAlt")               // String
 
-    static let paragraphLevel: [NSAttributedString.Key] = [.paragraphStyle, .scParagraphStyle, .scList, .scParagraphExtras]
+    static let paragraphLevel: [NSAttributedString.Key] = [.paragraphStyle, .scParagraphStyle, .scList, .scParagraphExtras, .scParagraphSource]
 }
 
 typealias Attributes = [NSAttributedString.Key: Any]
@@ -54,7 +57,7 @@ let highlightColors: [String: String] = [
 
 // MARK: - Character formatting
 
-struct RunProps: Equatable {
+struct RunProps: Hashable {
     var fontName: String?
     var size: CGFloat?
     var bold, italic, strike: Bool?
@@ -63,6 +66,7 @@ struct RunProps: Equatable {
     var background: String?  // hex or "none"
     var vertAlign: String?   // baseline, superscript, subscript
 
+    static let tallest: CGFloat = 400
     static let base = RunProps(fontName: "Times New Roman", size: 10, bold: false, italic: false, strike: false,
                                underline: "none", color: "auto", background: "none", vertAlign: "baseline")
 
@@ -129,10 +133,11 @@ struct RunProps: Equatable {
     func apply(to a: inout Attributes) {
         let p = Self.base.merging(self)
         let raised = p.vertAlign != "baseline"
-        let (font, exact) = Self.font(p.fontName!, raised ? p.size! * 0.65 : p.size!, p.bold!, p.italic!)
+        // Letters taller than a page would leave the text system looking for room forever.
+        let (font, exact) = Self.font(p.fontName!, min(Self.tallest, raised ? p.size! * 0.65 : p.size!), p.bold!, p.italic!)
         a[.font] = font
         a[.scFontName] = exact ? nil : p.fontName
-        a[.scBaseSize] = raised ? p.size : nil
+        a[.scBaseSize] = raised || p.size! > Self.tallest ? p.size : nil
         a[.superscript] = raised ? (p.vertAlign == "superscript" ? 1 : -1) : nil
         a[.strikethroughStyle] = p.strike! ? 1 : nil
         a[.underlineStyle] = Self.underlines.first { $0.0 == p.underline }?.1
@@ -179,15 +184,53 @@ struct RunProps: Equatable {
                                      "highlight", "u", "shd", "vertAlign"]
 }
 
+// MARK: - Original XML
+
+/// The XML some formatting was read from. It says more than Scriptian understands (theme colors, fonts for
+/// other scripts, distances in characters…), so whatever hasn't changed since is written back the same.
+struct Source<Props: Hashable>: Hashable {
+    var props: Props
+    var raw: [String]
+
+    static func tag(_ xml: String) -> String { String(xml.dropFirst(3).prefix { $0.isLetter }) }
+
+    /// Replaces the elements of `generated` whose properties are as they were in the file.
+    func restore(_ generated: [String], _ now: Props, _ groups: [(PartialKeyPath<Props>, [String])]) -> [String] {
+        var same = Set<String>()
+        for tags in Set(groups.map(\.1)) {
+            let keys = groups.filter { $0.1 == tags }.map(\.0)
+            if keys.allSatisfy({ now[keyPath: $0] as? AnyHashable == props[keyPath: $0] as? AnyHashable }) { same.formUnion(tags) }
+        }
+        let back = raw.filter { same.contains(Self.tag($0)) }, tags = Set(back.map(Self.tag))
+        // Tags that set the same property replace each other.
+        let covered = Set(groups.filter { !tags.isDisjoint(with: $0.1) }.flatMap(\.1))
+        return generated.filter { !covered.contains(Self.tag($0)) } + back
+    }
+}
+
+extension Source where Props == RunProps {
+    static let groups: [(PartialKeyPath<RunProps>, [String])] = [
+        (\.fontName, ["rFonts"]), (\.bold, ["b", "bCs"]), (\.italic, ["i", "iCs"]), (\.strike, ["strike"]), (\.color, ["color"]),
+        (\.size, ["sz", "szCs"]), (\.background, ["highlight", "shd"]), (\.underline, ["u"]), (\.vertAlign, ["vertAlign"]),
+    ]
+}
+extension Source where Props == ParaProps {
+    static let groups: [(PartialKeyPath<ParaProps>, [String])] = [
+        (\.alignment, ["jc"]), (\.tabs, ["tabs"]),
+        (\.left, ["ind"]), (\.right, ["ind"]), (\.firstLine, ["ind"]),
+        (\.before, ["spacing"]), (\.after, ["spacing"]), (\.line, ["spacing"]), (\.lineRule, ["spacing"]),
+    ]
+}
+
 // MARK: - Paragraph formatting
 
-struct TabStop: Equatable {
+struct TabStop: Hashable {
     var position: CGFloat
     var kind: String    // left, center, right, decimal, clear…
     var leader: String?
 }
 
-struct ParaProps: Equatable {
+struct ParaProps: Hashable {
     var alignment: String?   // left, center, right, both
     var left, right, firstLine, before, after: CGFloat?
     var line: CGFloat?       // multiple if lineRule is auto; points otherwise
@@ -244,7 +287,7 @@ struct ParaProps: Equatable {
         level = e.first("numPr")?.first("ilvl")?.attr("val").flatMap(Int.init)
     }
 
-    private static let leaderKey = NSTextTab.OptionKey(rawValue: "ScriptianLeader")
+    static let leaderKey = NSTextTab.OptionKey(rawValue: "ScriptianLeader")
 
     init(_ a: Attributes) {
         let p = a[.paragraphStyle] as? NSParagraphStyle ?? .default

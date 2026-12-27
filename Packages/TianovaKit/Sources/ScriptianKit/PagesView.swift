@@ -15,7 +15,17 @@ final class PagesView: NSView {
     private static let noteSpacing: CGFloat = 12
     private let renderer = HeaderFooterRenderer()
     private var insets: [HeaderFooterSlot: CGFloat] = [:]
-    var pageCount = 0 { didSet { if pageCount != oldValue { resize() } } }
+    /// Pages of text, followed by those the endnotes need.
+    var textPages = 0 { didSet { if textPages != oldValue { resize() } } }
+    var pageCount: Int { textPages + endnotes.pages }
+    private let endnotes = EndnotePages()
+
+    /// Places the endnotes on pages of their own after the text.
+    func setEndnotes(_ notes: NSAttributedString?) {
+        let height = (1..<3).map { bodyRect($0).height }.min()!
+        endnotes.layOut(notes, NSSize(width: page.content.width, height: height))
+        resize()
+    }
 
     override var isFlipped: Bool { true }
 
@@ -102,6 +112,7 @@ final class PagesView: NSView {
             }
             if screen { context.endTransparencyLayer() }
             drawFootnotes(i)
+            if i >= textPages { endnotes.draw(i - textPages, at: bodyRect(i).origin) }
             NSGraphicsContext.restoreGraphicsState()
         }
     }
@@ -129,6 +140,35 @@ final class PagesView: NSView {
     override func rectForPage(_ page: Int) -> NSRect { pageRect(page - 1) }
 }
 
+/// Endnotes laid out over as many pages as they take.
+private final class EndnotePages {
+    private let storage = NSTextStorage(), layout = NSLayoutManager()
+    var pages: Int { layout.textContainers.count }
+
+    init() { storage.addLayoutManager(layout) }
+
+    func layOut(_ notes: NSAttributedString?, _ size: NSSize) {
+        while !layout.textContainers.isEmpty { layout.removeTextContainer(at: 0) }
+        storage.setAttributedString(notes ?? NSAttributedString())
+        guard storage.length > 0 else { return }
+        repeat {
+            let c = NSTextContainer(size: size)
+            c.lineFragmentPadding = 0
+            layout.addTextContainer(c)
+            layout.ensureLayout(for: c)
+            // Something that fits on no page must not add pages forever.
+            if layout.glyphRange(for: c).length == 0 { break }
+        } while NSMaxRange(layout.glyphRange(for: layout.textContainers.last!)) < layout.numberOfGlyphs
+    }
+
+    func draw(_ i: Int, at origin: NSPoint) {
+        guard i < pages else { return }
+        let glyphs = layout.glyphRange(for: layout.textContainers[i])
+        layout.drawBackground(forGlyphRange: glyphs, at: origin)
+        layout.drawGlyphs(forGlyphRange: glyphs, at: origin)
+    }
+}
+
 /// Centers the document when the window is wider than the sheet.
 final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
@@ -147,6 +187,7 @@ final class PageTextView: NSTextView {
         editor?.drawCommentHighlights(in: self, dirty: dirty)
         super.draw(dirty)
         editor?.drawMarkers(in: self, dirty: dirty)
+        editor?.drawLeaders(in: self, dirty: dirty)
         editor?.drawRevisions(in: self, dirty: dirty)
     }
 
@@ -162,6 +203,25 @@ final class PageTextView: NSTextView {
         editor?.deletesForward = true
         defer { editor?.deletesForward = false }
         if hasMarkedText() || editor?.handleDelete(forward: true) != true { super.deleteForward(sender) }
+    }
+    /// Invisible marks take no keystrokes to cross.
+    override func moveRight(_ sender: Any?) {
+        let at = selectedRange()
+        super.moveRight(sender)
+        while at.length == 0, selectedRange().length == 0, editor?.storage.isHidden(at: selectedRange().location - 1) == true,
+              case let before = selectedRange().location, before < (editor?.storage.length ?? 0) {
+            super.moveRight(sender)
+            if selectedRange().location <= before { break }
+        }
+    }
+    override func moveLeft(_ sender: Any?) {
+        let at = selectedRange()
+        super.moveLeft(sender)
+        while at.length == 0, selectedRange().length == 0, editor?.storage.isHidden(at: selectedRange().location) == true,
+              case let before = selectedRange().location, before > 0 {
+            super.moveLeft(sender)
+            if selectedRange().location >= before { break }
+        }
     }
     override func insertTab(_ sender: Any?) {
         if editor?.handleTab(back: false) != true { super.insertTab(sender) }
@@ -182,6 +242,9 @@ final class PageTextView: NSTextView {
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.fragmentType] + super.readablePasteboardTypes }
 
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if type == .string {
+            return pboard.setString(editor?.storage.quote(selectedRange()) ?? "", forType: type)
+        }
         guard type == Self.fragmentType else { return super.writeSelection(to: pboard, type: type) }
         guard let data = editor?.fragment(selectedRange()) else { return false }
         return pboard.setData(data, forType: type)

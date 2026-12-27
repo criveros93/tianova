@@ -98,6 +98,15 @@ public extension XMLElement {
     var elements: [XMLElement] { (children ?? []).compactMap { $0 as? XMLElement } }
     func all(_ local: String) -> [XMLElement] { elements.filter { $0.localName == local } }
     func first(_ local: String) -> XMLElement? { elements.first { $0.localName == local } }
+    /// Text of the element. When it is nothing but spaces, which is how Word stores the space between two words
+    /// with different formatting, XMLNode reports no children and an empty value: only the XML still has it.
+    var text: String {
+        if let s = stringValue, !s.isEmpty { return s }
+        let xml = xmlString
+        guard let open = xml.firstIndex(of: ">"), let close = xml.lastIndex(of: "<"), open < close else { return "" }
+        let inner = xml[xml.index(after: open)..<close]
+        return inner.allSatisfy(\.isWhitespace) ? String(inner) : ""
+    }
     func attr(_ local: String) -> String? { attributes?.first { $0.localName == local }?.stringValue }
     /// Depth-first search for descendants by local name.
     func descendants(_ local: String) -> [XMLElement] {

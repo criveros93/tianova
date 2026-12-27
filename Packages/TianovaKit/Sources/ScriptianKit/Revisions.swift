@@ -60,9 +60,12 @@ extension Editor {
         defer { undoManager.endUndoGrouping() }
         // From the end, so earlier ranges stay valid.
         for (r, s) in zip(ranges, strings).sorted(by: { $0.0.location > $1.0.location }) {
+            // Find and Replace works far from the insertion point: the new text looks like what it replaces.
+            var look = r.length > 0 ? storage.attributes(at: r.location, effectiveRange: nil) : text.typingAttributes
+            for k in [NSAttributedString.Key.attachment, .scField, .scImageAlt, .scSection] { look[k] = nil }
             let end = r.length > 0 ? trackedDelete(r) : r.location
             text.setSelectedRange(NSRange(location: s.isEmpty && !deletesForward ? r.location : end, length: 0))
-            if !s.isEmpty { insertText(NSAttributedString(string: s, attributes: text.typingAttributes), "Typing") }
+            if !s.isEmpty { insertText(NSAttributedString(string: s, attributes: look), "Typing") }
         }
         return false
     }
@@ -130,8 +133,8 @@ extension Editor {
         }
         for i in out.indices {
             let r = out[i].range
-            let s = (storage.string as NSString).substring(with: NSRange(location: r.location, length: min(r.length, 160)))
-            let shown = s.replacingOccurrences(of: "\u{FFFC}", with: "[object]").replacingOccurrences(of: "\n", with: "¶ ")
+            let s = storage.quote(NSRange(location: r.location, length: min(r.length, 160)), object: "[object]")
+            let shown = s.replacingOccurrences(of: "\n", with: "¶ ")
             out[i].quote = shown.trimmingCharacters(in: .whitespaces).isEmpty ? "(space)" : shown
         }
         return out

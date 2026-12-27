@@ -31,6 +31,9 @@ final class DocxDocument {
     var page: PageSetup
     var headerFooters = HeaderFooters()
     var annotations = Annotations()
+    /// How the section that ends the document begins.
+    let lastSectionType: String
+    private(set) var endnoteFormat = "lowerRoman"
     /// Whether new edits are recorded as tracked changes.
     var trackChanges = false
     private var originalTrackChanges = false
@@ -63,6 +66,7 @@ final class DocxDocument {
         self.package = package; self.part = part; self.root = root
         self.styles = styles; self.numbering = numbering
         page = PageSetup(body.all("sectPr").last)
+        lastSectionType = body.all("sectPr").last?.first("type")?.attr("val") ?? "nextPage"
 
         if let rel = rels.first(where: { $0.kind == "footnotes" }), let root = try linked("footnotes")?.rootElement() {
             let path = OOXMLPackage.resolve(rel.target, from: part), noteRels = try package.relationships(of: path)
@@ -70,17 +74,24 @@ final class DocxDocument {
                 guard let id = e.attr("id").flatMap(Int.init) else { continue }
                 let r = Reader(package: package, part: path, rels: noteRels, styles: styles, numbering: numbering)
                 let (text, trailing) = r.read(e)
-                // Word puts a space between the number and the text.
-                let trimmed = NSMutableAttributedString(attributedString: text)
-                if trimmed.string.hasPrefix(" ") || trimmed.string.hasPrefix("\t") { trimmed.deleteCharacters(in: NSRange(location: 0, length: 1)) }
-                annotations.footnotes[id] = Footnote(text: trimmed, trailing: trailing, losses: r.losses, isOriginal: true)
+                annotations.footnotes[id] = Footnote(text: text.trimmingLeadingSpace, trailing: trailing, losses: r.losses, isOriginal: true)
             }
+        }
+        if let rel = rels.first(where: { $0.kind == "endnotes" }), let root = try linked("endnotes")?.rootElement() {
+            let path = OOXMLPackage.resolve(rel.target, from: part), noteRels = try package.relationships(of: path)
+            for e in root.all("endnote") where e.attr("type") == nil || e.attr("type") == "normal" {
+                guard let id = e.attr("id").flatMap(Int.init) else { continue }
+                let (text, trailing) = Reader(package: package, part: path, rels: noteRels, styles: styles, numbering: numbering).read(e)
+                annotations.endnotes[id] = Footnote(text: text.trimmingLeadingSpace, trailing: trailing, isOriginal: true)
+            }
+            let settings = try linked("settings")?.rootElement()
+            endnoteFormat = (body.all("sectPr").last?.first("endnotePr")?.first("numFmt") ?? settings?.first("endnotePr")?.first("numFmt"))?.attr("val") ?? endnoteFormat
         }
         for e in try linked("comments")?.rootElement()?.all("comment") ?? [] {
             if let id = e.attr("id").flatMap(Int.init) { annotations.comments[id] = CommentXML.read(e) }
         }
 
-        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering, annotations: annotations, tracksChanges: true)
+        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering, annotations: annotations, isBody: true)
         (content, trailing) = reader.read(body)
         losses = reader.losses
         if !Set(annotations.comments.keys).isSubset(of: content.commentRanges().map(\.id)) { losses.insert("comments without text") }
@@ -92,9 +103,12 @@ final class DocxDocument {
         headerFooters.differentFirstPage = onOff(sect.first("titlePg")) ?? false
         headerFooters.differentEvenPages = onOff(try linked("settings")?.rootElement()?.first("evenAndOddHeaders")) ?? false
         headerFooters.firstNumber = sect.first("pgNumType")?.attr("start").flatMap(Int.init) ?? 1
-        for e in sect.elements {
+        // A section without a header of its own takes the previous section's.
+        let sections = body.all("p").compactMap { $0.first("pPr")?.first("sectPr") } + [sect]
+        for e in sections.reversed().flatMap(\.elements) {
             guard let kind = HeaderFooterSlot.Kind(rawValue: String((e.localName ?? "").replacingOccurrences(of: "Reference", with: ""))),
                   let pages = HeaderFooterSlot.Pages(rawValue: e.attr("type") ?? "default"),
+                  headerFooters.slots[HeaderFooterSlot(kind: kind, pages: pages)] == nil,
                   let rel = rels.first(where: { $0.id == e.attr("id") }) else { continue }
             let path = OOXMLPackage.resolve(rel.target, from: part)
             guard let root = try package.xml(path)?.rootElement() else { continue }
@@ -143,7 +157,10 @@ final class DocxDocument {
 
     func data(content: NSAttributedString, trailing: Attributes) throws -> Data {
         var pkg = package
-        let writer = Writer(document: self, content: content, trailing: trailing)
+        // What the original XML refers to stays; other images and links are written again.
+        let referenced = Self.references(in: content)
+        let originals = try pkg.relationships(of: part).filter { ($0.kind != "image" && $0.kind != "hyperlink") || referenced.contains($0.id) }
+        let writer = Writer(document: self, content: content, trailing: trailing, taken: Set(originals.flatMap { [$0.id, $0.target] }))
         let bodyXML = writer.body()
 
         let folder = (part as NSString).deletingLastPathComponent
@@ -166,7 +183,7 @@ final class DocxDocument {
             }
         }
 
-        var rels = try regenerate(&pkg, part, writer)
+        var rels = try regenerate(&pkg, part, writer, keeping: referenced)
         for n in newReferences {
             rels.append(Relationship(id: n.id, type: OOXMLPackage.relationshipBase + n.slot.kind.rawValue, target: n.target))
         }
@@ -284,12 +301,25 @@ final class DocxDocument {
         }
     }
 
+    /// Relationship ids mentioned by the XML that is written back as it came.
+    private static func references(in content: NSAttributedString) -> Set<String> {
+        var ids = Set<String>()
+        let pattern = try! NSRegularExpression(pattern: "\\w+:\\w+=\"([^\"]+)\"")
+        content.enumerateAttribute(.attachment, in: NSRange(location: 0, length: content.length)) { v, _, _ in
+            guard let raw = (v as? OpaqueMark)?.raw ?? (v as? ImageAttachment)?.raw else { return }
+            let ns = raw as NSString
+            for m in pattern.matches(in: raw, range: NSRange(location: 0, length: ns.length)) { ids.insert(ns.substring(with: m.range(at: 1))) }
+        }
+        return ids
+    }
+
     /// Relationships of `part` with its images and links regenerated and all others kept.
-    private func regenerate(_ pkg: inout OOXMLPackage, _ part: String, _ writer: Writer) throws -> [Relationship] {
+    private func regenerate(_ pkg: inout OOXMLPackage, _ part: String, _ writer: Writer, keeping: Set<String> = []) throws -> [Relationship] {
         var rels = try pkg.relationships(of: part)
-        let dropped = rels.filter { $0.kind == "image" || $0.kind == "hyperlink" }
-        rels.removeAll { $0.kind == "image" || $0.kind == "hyperlink" }
-        var used = Set<String>()
+        let replaced = { (r: Relationship) in (r.kind == "image" || r.kind == "hyperlink") && !keeping.contains(r.id) }
+        let dropped = rels.filter(replaced)
+        rels.removeAll(where: replaced)
+        var used = Set(rels.filter { !$0.external }.map { OOXMLPackage.resolve($0.target, from: part) })
         for p in pkg.zip.names where p.hasSuffix(".rels") && p != Self.relsPart(part) {
             let owner = String(p.replacingOccurrences(of: "_rels/", with: "").dropLast(5))
             for r in try pkg.relationships(of: owner) where !r.external { used.insert(OOXMLPackage.resolve(r.target, from: owner)) }
@@ -321,6 +351,7 @@ final class DocxDocument {
             "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
             "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
             "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+            "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
         ].merging(extra) { $1 }.sorted { $0.key < $1.key }.map {
             " xmlns\($0.key.isEmpty ? "" : ":" + $0.key)=\"\($0.value.xmlEscaped)\""
         }.joined()

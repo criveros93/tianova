@@ -26,23 +26,28 @@ struct Comment: Equatable {
 /// Footnote reference inside the text. Its number depends on its position in the document.
 final class FootnoteMark: NSTextAttachment {
     private(set) var id = 0
+    private(set) var isEndnote = false
     fileprivate(set) var number = 0
+    fileprivate(set) var label = "0"
     fileprivate(set) var font = NSFont.systemFont(ofSize: 7)
     fileprivate(set) var raise: CGFloat = 4
 
-    static func make(id: Int) -> FootnoteMark {
+    static func make(id: Int, isEndnote: Bool = false) -> FootnoteMark {
         let m = FootnoteMark(data: nil, ofType: nil)
         m.id = id
+        m.isEndnote = isEndnote
         m.attachmentCell = FootnoteMarkCell(textCell: "")
         return m
     }
 
     /// Returns true if the space it takes up may have changed.
-    func update(number: Int, attributes: Attributes) -> Bool {
+    func update(number: Int, format: String = "decimal", attributes: Attributes) -> Bool {
         let p = RunProps(attributes), size = p.size ?? 11
         let base = attributes[.font] as? NSFont ?? .systemFont(ofSize: size)
         let font = NSFont(descriptor: base.fontDescriptor, size: size * 0.65) ?? base
-        if number == self.number, font == self.font { return false }
+        let label = Numbering.format(number, format)
+        if label == self.label, font == self.font { return false }
+        self.label = label
         self.number = number; self.font = font
         // The superscript attribute already raises the attachment.
         raise = attributes[.superscript] == nil ? size * 0.35 : 0
@@ -53,7 +58,7 @@ final class FootnoteMark: NSTextAttachment {
 private final class FootnoteMarkCell: NSTextAttachmentCell {
     private var mark: FootnoteMark? { attachment as? FootnoteMark }
     private var label: NSAttributedString {
-        NSAttributedString(string: "\(mark?.number ?? 0)", attributes: [.font: mark?.font ?? .systemFont(ofSize: 7), .foregroundColor: NSColor.black])
+        NSAttributedString(string: mark?.label ?? "", attributes: [.font: mark?.font ?? .systemFont(ofSize: 7), .foregroundColor: NSColor.black])
     }
     nonisolated override func cellSize() -> NSSize {
         MainActor.assumeIsolated { NSSize(width: ceil(label.size().width) + 0.5, height: ceil(mark?.font.ascender ?? 7)) }
@@ -69,11 +74,16 @@ private final class FootnoteMarkCell: NSTextAttachmentCell {
 }
 
 extension NSAttributedString {
-    /// Footnote references in document order.
-    func footnoteMarks(in range: NSRange? = nil) -> [(mark: FootnoteMark, location: Int)] {
+    /// Notes start with a space between the number and the text.
+    var trimmingLeadingSpace: NSAttributedString {
+        string.hasPrefix(" ") || string.hasPrefix("\t") ? attributedSubstring(from: NSRange(location: 1, length: length - 1)) : self
+    }
+
+    /// Footnote or endnote references in document order.
+    func footnoteMarks(in range: NSRange? = nil, endnotes: Bool = false) -> [(mark: FootnoteMark, location: Int)] {
         var out: [(FootnoteMark, Int)] = []
         enumerateAttribute(.attachment, in: range ?? NSRange(location: 0, length: length)) { v, r, _ in
-            if let m = v as? FootnoteMark { out.append((m, r.location)) }
+            if let m = v as? FootnoteMark, m.isEndnote == endnotes { out.append((m, r.location)) }
         }
         return out
     }
@@ -94,6 +104,8 @@ extension NSAttributedString {
 /// what is saved is whatever the text still refers to, so undo needs no special handling.
 struct Annotations {
     var footnotes: [Int: Footnote] = [:]
+    /// Displayed but not editable.
+    var endnotes: [Int: Footnote] = [:]
     var comments: [Int: Comment] = [:]
 
     mutating func add(_ n: Footnote) -> Int {
@@ -124,7 +136,7 @@ enum CommentXML {
         let text = e.descendants("p").map { p in
             p.descendants("r").flatMap(\.elements).map { x in
                 switch x.localName {
-                case "t": return x.stringValue ?? ""
+                case "t": return x.text
                 case "tab": return "\t"
                 case "br", "cr": return "\n"
                 default: return ""
