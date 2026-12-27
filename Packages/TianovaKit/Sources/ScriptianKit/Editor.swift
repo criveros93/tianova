@@ -27,6 +27,12 @@ final class Editor: NSObject, ObservableObject {
     private var markers: [Int: String]?
     private var wordCount: DispatchWorkItem?
     private var trimScheduled = false
+    /// Footnote ids on each page as last laid out.
+    private var shownFootnotes: [Int: [Int]] = [:]
+    private var settlingFootnotes = false
+    /// Asks the window to open the footnote with this id.
+    var onOpenFootnote: (Int) -> Void = { _ in }
+    @Published private(set) var comments: [CommentItem] = []
     private var pageViews: [PageTextView] = []
 
     init(document: DocxDocument, undoManager: UndoManager) {
@@ -45,6 +51,8 @@ final class Editor: NSObject, ObservableObject {
         if storage.length == 0 { text.typingAttributes = document.trailing }
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
         trimPages()
+        layoutFootnotes(all: true)
+        refreshComments()
         refresh()
         countWords()
     }
@@ -61,7 +69,6 @@ final class Editor: NSObject, ObservableObject {
         let i = pageViews.count
         let container = NSTextContainer(size: pagesView.textRect(i).size)
         container.lineFragmentPadding = 0
-        layout.addTextContainer(container)
         let v = PageTextView(frame: pagesView.textRect(i), textContainer: container)
         v.editor = self
         v.isHorizontallyResizable = false
@@ -86,6 +93,8 @@ final class Editor: NSObject, ObservableObject {
         pageViews.append(v)
         pagesView.pageCount = pageViews.count
         pagesView.addSubview(v)
+        // Last: this can resume layout and add the next page before returning.
+        layout.addTextContainer(container)
     }
 
     /// Only text ending in a line or page break has an insertion line of its own.
@@ -155,6 +164,7 @@ final class Editor: NSObject, ObservableObject {
     }
 
     private func relayoutPages() {
+        for i in pageViews.indices { pagesView.reserve(nil, page: i) }
         for (i, v) in pageViews.enumerated() {
             v.frame = pagesView.textRect(i)
             v.textContainer?.size = v.frame.size
@@ -162,6 +172,8 @@ final class Editor: NSObject, ObservableObject {
         fitImages(NSRange(location: 0, length: storage.length))
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
         trimPages()
+        layoutFootnotes(all: true)
+        refreshComments()
         refresh()
         onChange()
     }
@@ -177,6 +189,7 @@ final class Editor: NSObject, ObservableObject {
     func pdf() -> Data {
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
         trimPages()
+        layoutFootnotes(all: true)
         return PDFExport.data(pagesView)
     }
 
@@ -506,7 +519,7 @@ final class Editor: NSObject, ObservableObject {
     }
 
     /// The shortest body among the first pages, which cover every kind of header.
-    private var tallestImage: CGFloat { max(24, (0..<3).map { pagesView.textRect($0).height }.min()! - 24) }
+    private var tallestImage: CGFloat { max(24, (0..<3).map { pagesView.bodyRect($0).height }.min()! - 24) }
 
     /// Prepares pasted or dragged images, which arrive without a size.
     private func fitImages(_ range: NSRange) {
@@ -579,7 +592,7 @@ final class Editor: NSObject, ObservableObject {
         var s = NSMutableAttributedString(attributedString: other.content)
         if let cell = target.cell { s = NSMutableAttributedString(attributedString: s.settingBlocks([cell])) }
         let multi = s.string.contains("\n")
-        var nums: [Int: Int] = [:]
+        var nums: [Int: Int] = [:], comments: [Int: Int] = [:]
         s.enumerateAttributes(in: NSRange(location: 0, length: s.length)) { a, r, _ in
             var a = a
             if multi {
@@ -593,6 +606,20 @@ final class Editor: NSObject, ObservableObject {
                     a[.scList] = ListRef(numID: n, level: l.level, firstLine: l.firstLine)
                 }
             } else { for k in NSAttributedString.Key.paragraphLevel { a[k] = target[k] } }
+            // Notes and comments are copied under new ids.
+            a[.scComments] = (a[.scComments] as? [Int])?.compactMap { old -> Int? in
+                if comments[old] == nil, var c = other.annotations.comments[old] {
+                    c.isOriginal = false
+                    comments[old] = document.annotations.add(c)
+                }
+                return comments[old]
+            }
+            if let m = a[.attachment] as? FootnoteMark {
+                if var n = other.annotations.footnotes[m.id] {
+                    n.isOriginal = false; n.edited = true
+                    a[.attachment] = FootnoteMark.make(id: document.annotations.add(n))
+                }
+            }
             if let c = a[.scCharacterStyle] as? String, document.styles.styles[c] == nil { a[.scCharacterStyle] = nil }
             s.setAttributes(a, range: r)
         }
@@ -609,6 +636,191 @@ final class Editor: NSObject, ObservableObject {
     func adopt(_ range: NSRange, target: Attributes) {
         guard range.length > 0, NSMaxRange(range) <= storage.length, let cell = target.cell else { return }
         transform(range) { $0.setBlocks([cell]) }
+    }
+
+    // MARK: Footnotes
+
+    /// Text of a page's footnotes, each preceded by its number.
+    private func footnoteText(_ marks: [FootnoteMark]) -> NSAttributedString? {
+        let s = NSMutableAttributedString()
+        for m in marks {
+            guard let n = document.annotations.footnotes[m.id] else { continue }
+            var a = n.text.length > 0 ? n.text.attributes(at: 0, effectiveRange: nil) : document.footnoteAttributes
+            if s.length > 0 { s.append(NSAttributedString(string: "\n", attributes: s.attributes(at: s.length - 1, effectiveRange: nil).filter { $0.key != .attachment })) }
+            a[.attachment] = nil
+            a[.link] = nil
+            var p = RunProps(a)
+            p.vertAlign = "superscript"; p.underline = "none"
+            var raised = a
+            p.apply(to: &raised)
+            s.append(NSAttributedString(string: "\(m.number)", attributes: raised))
+            s.append(NSAttributedString(string: " ", attributes: a))
+            s.append(n.text)
+        }
+        return s.length == 0 ? nil : s
+    }
+
+    private func marks(onPage i: Int) -> [FootnoteMark] {
+        guard let c = pageViews[i].textContainer else { return [] }
+        return storage.footnoteMarks(in: layout.characterRange(forGlyphRange: layout.glyphRange(for: c), actualGlyphRange: nil)).map(\.mark)
+    }
+
+    private func setReserve(_ marks: [FootnoteMark], page i: Int) {
+        pagesView.reserve(footnoteText(marks), page: i)
+        let r = pagesView.textRect(i)
+        guard pageViews[i].frame != r else { return }
+        pageViews[i].frame = r
+        pageViews[i].textContainer?.size = r.size
+    }
+
+    /// Numbers the footnotes and gives each page room for its own. Pages are settled in order,
+    /// so a reference pushed to the next page is dealt with there.
+    private func layoutFootnotes(all: Bool = false) {
+        let marks = storage.footnoteMarks()
+        if marks.isEmpty, pagesView.footnotes.isEmpty { return }
+        for (i, m) in marks.enumerated() where m.mark.update(number: i + 1, attributes: storage.attributes(at: m.location, effectiveRange: nil)) {
+            layout.invalidateLayout(forCharacterRange: NSRange(location: m.location, length: 1), actualCharacterRange: nil)
+        }
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+
+        // Typing rarely moves a reference to another page: only then is everything after it laid out again.
+        var page = 0
+        if !all {
+            while page < pageViews.count, self.marks(onPage: page).map(\.id) == shownFootnotes[page] ?? [] { page += 1 }
+        }
+        let settled = page
+        settlingFootnotes = true
+        while page < pageViews.count {
+            setReserve([], page: page)
+            layout.ensureLayout(for: pageViews[page].textContainer!)
+            let wanted = self.marks(onPage: page)
+            if !wanted.isEmpty {
+                setReserve(wanted, page: page)
+                layout.ensureLayout(for: pageViews[page].textContainer!)
+            }
+            page += 1
+        }
+        settlingFootnotes = false
+        if settled < page {
+            layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+            trimPages()
+        }
+        var shown: [Int: [Int]] = [:], texts: [Int: NSAttributedString] = [:]
+        for i in pageViews.indices {
+            let m = self.marks(onPage: i)
+            if !m.isEmpty { shown[i] = m.map(\.id); texts[i] = footnoteText(m) }
+        }
+        shownFootnotes = shown
+        pagesView.footnotes = texts
+    }
+
+    func footnoteIDs(onPage i: Int) -> [Int] { shownFootnotes[i] ?? [] }
+    func footnoteNumber(_ id: Int) -> Int? { storage.footnoteMarks().first { $0.mark.id == id }?.mark.number }
+
+    func insertFootnote(_ content: (text: NSAttributedString, trailing: Attributes)) {
+        let id = document.annotations.add(Footnote(text: content.text, trailing: content.trailing, edited: true))
+        var a = text.typingAttributes
+        a[.link] = nil
+        text.setSelectedRange(NSRange(location: NSMaxRange(selection), length: 0))
+        var p = RunProps(a)
+        p.vertAlign = "superscript"
+        let typing = a
+        p.apply(to: &a)
+        a[.attachment] = FootnoteMark.make(id: id)
+        insertText(NSAttributedString(string: "\u{FFFC}", attributes: a), "Insert Footnote")
+        text.typingAttributes = typing
+    }
+
+    func setFootnote(_ id: Int, _ content: (text: NSAttributedString, trailing: Attributes)) {
+        guard var n = document.annotations.footnotes[id] else { return }
+        let old = n
+        (n.text, n.trailing, n.edited) = (content.text, content.trailing, true)
+        replaceFootnote(id, n, old)
+    }
+
+    private func replaceFootnote(_ id: Int, _ new: Footnote, _ old: Footnote) {
+        undoManager.registerUndo(withTarget: self) { e in MainActor.assumeIsolated { e.replaceFootnote(id, old, new) } }
+        undoManager.setActionName("Edit Footnote")
+        document.annotations.footnotes[id] = new
+        layoutFootnotes(all: true)
+        refresh()
+        onChange()
+    }
+
+    // MARK: Comments
+
+    struct CommentItem: Identifiable, Equatable {
+        var id: Int
+        var comment: Comment
+        var quote: String
+    }
+
+    private func refreshComments() {
+        let items = storage.commentRanges().compactMap { id, r -> CommentItem? in
+            guard let c = document.annotations.comments[id] else { return nil }
+            let quote = ns.substring(with: NSRange(location: r.location, length: min(r.length, 120)))
+                .replacingOccurrences(of: "\u{FFFC}", with: "").replacingOccurrences(of: "\n", with: " ")
+            return CommentItem(id: id, comment: c, quote: quote)
+        }
+        if items != comments { comments = items }
+    }
+
+    /// Text a new comment would refer to: the selection or the word at the insertion point.
+    var commentTarget: NSRange? {
+        var r = selection
+        if r.length == 0, storage.length > 0 { r = text.selectionRange(forProposedRange: r, granularity: .selectByWord) }
+        return r.length > 0 && !ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? r : nil
+    }
+
+    func addComment(_ body: String, author: String, to range: NSRange) {
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        let id = document.annotations.add(Comment(author: author, date: Date(), text: body))
+        edit(range, "Add Comment") { transform(range) { $0[.scComments] = (($0[.scComments] as? [Int] ?? []) + [id]).sorted() } }
+    }
+
+    func deleteComment(_ id: Int) {
+        guard let r = storage.commentRanges().first(where: { $0.id == id })?.range else { return }
+        edit(r, "Delete Comment") {
+            transform(r) { a in
+                let rest = (a[.scComments] as? [Int] ?? []).filter { $0 != id }
+                a[.scComments] = rest.isEmpty ? nil : rest
+            }
+        }
+    }
+
+    func setComment(_ id: Int, _ body: String) {
+        guard var c = document.annotations.comments[id], c.text != body else { return }
+        let old = c
+        c.text = body; c.edited = true
+        replaceComment(id, c, old)
+    }
+
+    private func replaceComment(_ id: Int, _ new: Comment, _ old: Comment) {
+        undoManager.registerUndo(withTarget: self) { e in MainActor.assumeIsolated { e.replaceComment(id, old, new) } }
+        undoManager.setActionName("Edit Comment")
+        document.annotations.comments[id] = new
+        refreshComments()
+        onChange()
+    }
+
+    func selectComment(_ id: Int) {
+        guard let r = storage.commentRanges().first(where: { $0.id == id })?.range else { return }
+        text.setSelectedRange(r)
+        text.scrollRangeToVisible(r)
+        pagesView.window?.makeFirstResponder(pageViews[pageIndex(at: r.location)])
+    }
+
+    func drawCommentHighlights(in view: PageTextView, dirty: NSRect) {
+        guard !comments.isEmpty, NSGraphicsContext.currentContextDrawingToScreen(), let c = view.textContainer else { return }
+        let chars = layout.characterRange(forGlyphRange: layout.glyphRange(for: c), actualGlyphRange: nil)
+        NSColor(hex: "FFE58A")!.withAlphaComponent(0.6).setFill()
+        storage.enumerateAttribute(.scComments, in: chars) { v, r, _ in
+            guard (v as? [Int])?.isEmpty == false else { return }
+            let g = layout.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            layout.enumerateEnclosingRects(forGlyphRange: g, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: c) { rect, _ in
+                if rect.intersects(dirty) { rect.fill() }
+            }
+        }
     }
 
     // MARK: Tables
@@ -746,7 +958,8 @@ final class Editor: NSObject, ObservableObject {
 extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTextStorageDelegate, NSTextViewDelegate {
     func layoutManager(_ l: NSLayoutManager, didCompleteLayoutFor container: NSTextContainer?, atEnd: Bool) {
         if let container, atEnd {
-            if let i = l.textContainers.firstIndex(of: container) { removePages(after: i) }
+            // While footnotes are being settled, page by page, no page may disappear.
+            if !settlingFootnotes, let i = l.textContainers.firstIndex(of: container) { removePages(after: i) }
         } else if container == nil || container === l.textContainers.last {
             // AppKit may report the last page again, as unfinished, when everything is already in place.
             if let c = container, l.numberOfGlyphs > 0, !needsInsertionLine || l.extraLineFragmentTextContainer != nil,
@@ -778,6 +991,8 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     func textDidChange(_ notification: Notification) {
         if storage.isLastParagraphEmpty { if trailing == nil { captureTrailing() } } else { trailing = nil }
         trimPages()
+        layoutFootnotes()
+        refreshComments()
         invalidateMarkers()
         refresh()
         countWords()
@@ -805,10 +1020,20 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
 
     private func leaveLink() {
         let at = selection.location
+        // Text typed at the end of a comment's range is not part of it.
+        if selection.length == 0, let own = text.typingAttributes[.scComments] as? [Int] {
+            let next = at < storage.length ? storage.attribute(.scComments, at: at, effectiveRange: nil) as? [Int] ?? [] : []
+            let kept = own.filter(next.contains)
+            text.typingAttributes[.scComments] = kept.isEmpty ? nil : kept
+        }
         guard selection.length == 0, at > 0, at <= storage.length,
               let before = storage.attribute(.link, at: at - 1, effectiveRange: nil) as? NSObject else { return }
         let after = at < storage.length ? storage.attribute(.link, at: at, effectiveRange: nil) as? NSObject : nil
         if after != before { text.typingAttributes = plain(text.typingAttributes) }
+    }
+
+    func textView(_ v: NSTextView, doubleClickedOn cell: any NSTextAttachmentCellProtocol, in rect: NSRect, at index: Int) {
+        if let m = storage.attribute(.attachment, at: index, effectiveRange: nil) as? FootnoteMark { onOpenFootnote(m.id) }
     }
 
     /// An untrusted document must not be able to open local files or other applications.

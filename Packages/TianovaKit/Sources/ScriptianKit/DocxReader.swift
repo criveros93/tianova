@@ -9,10 +9,15 @@ final class Reader {
     private(set) var losses: Set<String> = []
     /// Headers and footers: page number fields become editable tags.
     private let pageFields: Bool
+    /// Notes and comments the body may refer to; empty for headers and for the notes themselves.
+    private let annotations: Annotations
+    private var openComments: [Int: Int] = [:]
+    private var anchored = Set<Int>()
     /// Complex fields being read, innermost last. `hidden` skips a result that a tag replaces.
     private var fields: [(instruction: String, inResult: Bool, hidden: Bool)] = []
 
-    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false) {
+    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false, annotations: Annotations = Annotations()) {
+        self.annotations = annotations
         self.pageFields = pageFields
         self.package = package; self.part = part; self.styles = styles; self.numbering = numbering
         self.rels = Dictionary(rels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -20,6 +25,7 @@ final class Reader {
 
     func read(_ body: XMLElement) -> (NSAttributedString, Attributes) {
         blocks(body, cell: nil)
+        for id in openComments.keys { closeComment(id) }
         var trailing: Attributes = [:]
         let end = out.length - 1
         if end >= 0, out.attributes(at: end, effectiveRange: nil).cell == nil {
@@ -58,16 +64,37 @@ final class Reader {
     /// Marks with no visible effect can be dropped; everything else is reported as a loss.
     private func ignore(_ e: XMLElement) {
         switch e.localName ?? "" {
-        case "proofErr", "lastRenderedPageBreak", "permStart", "permEnd", "rPr", "pPr", "bookmarkEnd": break
+        case "proofErr", "lastRenderedPageBreak", "permStart", "permEnd", "rPr", "pPr", "bookmarkEnd", "footnoteRef": break
+        case "commentRangeStart": openComments[Int(e.attr("id") ?? "") ?? -1] = out.length
+        case "commentRangeEnd": closeComment(Int(e.attr("id") ?? "") ?? -1)
+        case "commentReference":
+            // A comment on a point rather than a range: attach it to the character before.
+            if let id = e.attr("id").flatMap(Int.init), openComments[id] == nil, !anchored.contains(id), out.length > 0 {
+                attach(id, NSRange(location: out.length - 1, length: 1))
+            }
         case "bookmarkStart":
             if e.attr("name")?.hasPrefix("_") != true { losses.insert("bookmarks") }
-        case "commentRangeStart", "commentRangeEnd", "commentReference", "annotationRef": losses.insert("comments")
-        case "footnoteReference", "endnoteReference": losses.insert("footnotes or endnotes")
+        case "annotationRef": break
+        case "footnoteReference": losses.insert("footnotes")
+        case "endnoteReference": losses.insert("endnotes")
         case "fldChar", "instrText", "fldData": losses.insert("fields (tables of contents, dates, references)")
         case "oMath", "oMathPara": losses.insert("equations")
         case "pict", "object", "drawing", "AlternateContent": losses.insert("shapes, charts or objects")
         case let n where n.hasPrefix("move") || n == "delText" || n.hasPrefix("customXml"): losses.insert("tracked changes")
         default: losses.insert("unrecognized elements (\(e.localName ?? "?"))")
+        }
+    }
+
+    private func closeComment(_ id: Int) {
+        guard let start = openComments.removeValue(forKey: id), out.length > start else { return }
+        attach(id, NSRange(location: start, length: out.length - start))
+    }
+
+    private func attach(_ id: Int, _ range: NSRange) {
+        guard annotations.comments[id] != nil else { return }
+        anchored.insert(id)
+        out.enumerateAttribute(.scComments, in: range) { v, r, _ in
+            out.addAttribute(.scComments, value: ((v as? [Int] ?? []) + [id]).sorted(), range: r)
         }
     }
 
@@ -197,6 +224,11 @@ final class Reader {
                 p.apply(to: &b)
                 add(String(Character(c)), b)
             case "drawing": image(e, a)
+            case "footnoteReference" where annotations.footnotes[e.attr("id").flatMap(Int.init) ?? -1] != nil:
+                if ["1", "true", "on"].contains(e.attr("customMarkFollows") ?? "") { losses.insert("custom footnote marks") }
+                var b = a
+                b[.attachment] = FootnoteMark.make(id: Int(e.attr("id")!)!)
+                add("\u{FFFC}", b)
             case "AlternateContent":
                 if let d = e.first("Choice")?.first("drawing"), !d.descendants("pic").isEmpty { image(d, a) } else { ignore(e) }
             default: ignore(e)

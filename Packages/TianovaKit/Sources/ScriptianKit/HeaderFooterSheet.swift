@@ -3,35 +3,17 @@ import SwiftUI
 
 /// Working copy behind the header and footer sheet.
 @MainActor
-final class HeaderFooterModel: NSObject, ObservableObject, NSTextViewDelegate {
-    let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 110))
+final class HeaderFooterModel: RichTextModel {
     private let document: DocxDocument
-    private let undo = UndoManager()
     private var work: HeaderFooters
-    private var textChanged = false
     private var optionsChanged = false
     @Published private(set) var slot: HeaderFooterSlot
-    @Published private(set) var run = RunProps.base
-    @Published private(set) var alignment = "left"
 
     init(document: DocxDocument, slot: HeaderFooterSlot) {
         self.document = document
         self.slot = slot
         work = document.headerFooters
-        super.init()
-        text.delegate = self
-        text.isRichText = true
-        text.importsGraphics = false
-        text.allowsUndo = true
-        text.usesFontPanel = false
-        text.usesRuler = false
-        text.isAutomaticQuoteSubstitutionEnabled = false
-        text.isVerticallyResizable = true
-        text.autoresizingMask = [.width]
-        text.textContainerInset = NSSize(width: 8, height: 8)
-        text.appearance = NSAppearance(named: .aqua)
-        text.backgroundColor = .white
-        text.setAccessibilityLabel("\(slot.kind.rawValue.capitalized) text")
+        super.init(label: "\(slot.kind.rawValue.capitalized) text")
         load()
     }
 
@@ -62,85 +44,20 @@ final class HeaderFooterModel: NSObject, ObservableObject, NSTextViewDelegate {
     }
 
     private func load() {
-        let base = document.headerFooterAttributes(slot.kind)
-        let content = work.slots[slot]
-        text.textStorage?.setAttributedString(content?.text ?? NSAttributedString())
-        text.typingAttributes = content.flatMap { $0.text.length == 0 ? $0.trailing : nil } ?? (content == nil ? base : text.typingAttributes)
-        undo.removeAllActions()
-        textChanged = false
-        refresh()
+        load(work.slots[slot].map { ($0.text, $0.trailing) }, base: document.headerFooterAttributes(slot.kind))
     }
 
     private func store() {
         guard textChanged else { return }
         var c = work.slots[slot] ?? HeaderFooterContent(text: NSAttributedString(), trailing: [:])
-        c.text = NSAttributedString(attributedString: text.textStorage!)
-        c.trailing = c.text.isLastParagraphEmpty ? plain(text.typingAttributes) : [:]
+        (c.text, c.trailing) = contents
         c.edited = true
         work.slots[slot] = c
         textChanged = false
         optionsChanged = true
     }
 
-    private func plain(_ a: Attributes) -> Attributes { a.filter { ![.scField, .attachment, .scImageAlt].contains($0.key) } }
-
-    // MARK: Formatting
-
-    private var current: Attributes {
-        let r = text.selectedRange()
-        return r.length > 0 ? text.textStorage!.attributes(at: r.location, effectiveRange: nil) : text.typingAttributes
-    }
-
-    private func change(_ range: NSRange, _ f: (inout Attributes) -> Void) {
-        if range.length > 0, text.shouldChangeText(in: range, replacementString: nil) {
-            text.textStorage!.enumerateAttributes(in: range) { a, r, _ in
-                var a = a
-                f(&a)
-                text.textStorage!.setAttributes(a, range: r)
-            }
-            text.didChangeText()
-        }
-        var t = text.typingAttributes
-        f(&t)
-        text.typingAttributes = t
-        refresh()
-    }
-
-    func format(_ f: (inout RunProps) -> Void) {
-        change(text.selectedRange()) { a in
-            var p = RunProps(a)
-            f(&p)
-            p.apply(to: &a)
-        }
-    }
-
-    func align(_ v: String) {
-        change((text.string as NSString).paragraphRange(for: text.selectedRange())) { a in
-            var p = ParaProps(a)
-            p.alignment = v
-            p.apply(to: &a)
-        }
-        textChanged = true
-    }
-
-    func insertField(_ instruction: String) {
-        let s = PageField.make(instruction, plain(text.typingAttributes)), r = text.selectedRange()
-        guard text.shouldChangeText(in: r, replacementString: s.string) else { return }
-        text.textStorage!.replaceCharacters(in: r, with: s)
-        text.didChangeText()
-        text.setSelectedRange(NSRange(location: r.location + 1, length: 0))
-        text.window?.makeFirstResponder(text)
-    }
-
-    private func refresh() {
-        run = RunProps(current)
-        alignment = ParaProps(current).alignment ?? "left"
-    }
-
-    func undoManager(for view: NSTextView) -> UndoManager? { undo }
-    func textDidChange(_ notification: Notification) { textChanged = true }
-    func textViewDidChangeSelection(_ notification: Notification) { refresh() }
-    func textView(_ v: NSTextView, shouldChangeTypingAttributes old: [String: Any], toAttributes new: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] { plain(new) }
+    func insertField(_ instruction: String) { insert(PageField.make(instruction, plain(text.typingAttributes))) }
 }
 
 struct HeaderFooterSheet: View {
@@ -165,12 +82,7 @@ struct HeaderFooterSheet: View {
                 Toggle("Different first page", isOn: Binding(get: { model.differentFirstPage }, set: { model.differentFirstPage = $0 }))
             }
             HStack(spacing: 6) {
-                Toggle(isOn: Binding(get: { model.run.bold == true }, set: { v in model.format { $0.bold = v } })) { Image(systemName: "bold") }
-                    .help("Bold").accessibilityLabel("Bold")
-                Toggle(isOn: Binding(get: { model.run.italic == true }, set: { v in model.format { $0.italic = v } })) { Image(systemName: "italic") }
-                    .help("Italic").accessibilityLabel("Italic")
-                Stepper("Size: \(Double(model.run.size ?? 11).formatted())", onIncrement: { model.format { $0.size = min(72, $0.size! + 1) } },
-                        onDecrement: { model.format { $0.size = max(6, $0.size! - 1) } })
+                RichTextControls(model: model)
                 Picker("Alignment", selection: Binding(get: { model.alignment }, set: { model.align($0) })) {
                     Image(systemName: "text.alignleft").accessibilityLabel("Align Left").tag("left")
                     Image(systemName: "text.aligncenter").accessibilityLabel("Center").tag("center")
@@ -181,12 +93,8 @@ struct HeaderFooterSheet: View {
                 Button("Page Number") { model.insertField("PAGE") }
                 Button("Page Count") { model.insertField("NUMPAGES") }
             }
-            .toggleStyle(.button)
-            TextBox(text: model.text).frame(width: 520, height: 110).border(.separator)
-            if !model.losses.isEmpty {
-                Label("Editing this \(name.lowercased()) would remove or change: \(model.losses.sorted().joined(separator: ", ")).", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            RichTextBox(text: model.text).frame(width: 520, height: 110).border(.separator)
+            LossWarning(subject: name.lowercased(), losses: model.losses)
             HStack {
                 Spacer()
                 Button("Cancel") { done(false) }.keyboardShortcut(.cancelAction)
@@ -196,15 +104,4 @@ struct HeaderFooterSheet: View {
         .padding(20)
         .frame(width: 560)
     }
-}
-
-private struct TextBox: NSViewRepresentable {
-    let text: NSTextView
-    func makeNSView(context: Context) -> NSScrollView {
-        let s = NSScrollView()
-        s.hasVerticalScroller = true
-        s.documentView = text
-        return s
-    }
-    func updateNSView(_ view: NSScrollView, context: Context) {}
 }

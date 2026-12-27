@@ -30,6 +30,7 @@ final class DocxDocument {
     let numbering: Numbering
     var page: PageSetup
     var headerFooters = HeaderFooters()
+    var annotations = Annotations()
     private(set) var content = NSAttributedString()
     /// Attributes of the last paragraph when it is empty (there are no characters to carry them).
     private(set) var trailing: Attributes = [:]
@@ -60,9 +61,26 @@ final class DocxDocument {
         self.styles = styles; self.numbering = numbering
         page = PageSetup(body.all("sectPr").last)
 
-        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering)
+        if let rel = rels.first(where: { $0.kind == "footnotes" }), let root = try linked("footnotes")?.rootElement() {
+            let path = OOXMLPackage.resolve(rel.target, from: part), noteRels = try package.relationships(of: path)
+            for e in root.all("footnote") where e.attr("type") == nil || e.attr("type") == "normal" {
+                guard let id = e.attr("id").flatMap(Int.init) else { continue }
+                let r = Reader(package: package, part: path, rels: noteRels, styles: styles, numbering: numbering)
+                let (text, trailing) = r.read(e)
+                // Word puts a space between the number and the text.
+                let trimmed = NSMutableAttributedString(attributedString: text)
+                if trimmed.string.hasPrefix(" ") || trimmed.string.hasPrefix("\t") { trimmed.deleteCharacters(in: NSRange(location: 0, length: 1)) }
+                annotations.footnotes[id] = Footnote(text: trimmed, trailing: trailing, losses: r.losses, isOriginal: true)
+            }
+        }
+        for e in try linked("comments")?.rootElement()?.all("comment") ?? [] {
+            if let id = e.attr("id").flatMap(Int.init) { annotations.comments[id] = CommentXML.read(e) }
+        }
+
+        let reader = Reader(package: package, part: part, rels: rels, styles: styles, numbering: numbering, annotations: annotations)
         (content, trailing) = reader.read(body)
         losses = reader.losses
+        if !Set(annotations.comments.keys).isSubset(of: content.commentRanges().map(\.id)) { losses.insert("comments without text") }
 
         guard let sect = body.all("sectPr").last else { return }
         headerFooters.differentFirstPage = onOff(sect.first("titlePg")) ?? false
@@ -95,6 +113,19 @@ final class DocxDocument {
         var p = ParaProps(a)
         p.after = 0
         p.apply(to: &a)
+        return a
+    }
+
+    /// Starting formatting for a new footnote.
+    var footnoteAttributes: Attributes {
+        let named = styles.id(named: "footnote text")
+        var a = attributes(style: named ?? styles.defaultParagraphID)
+        if named == nil {
+            var p = ParaProps(a), r = RunProps(a)
+            p.after = 0; p.line = 1; p.lineRule = "auto"
+            r.size = 9
+            p.apply(to: &a); r.apply(to: &a)
+        }
         return a
     }
 
@@ -134,11 +165,11 @@ final class DocxDocument {
             rels.append(Relationship(id: n.id, type: OOXMLPackage.relationshipBase + n.slot.kind.rawValue, target: n.target))
         }
 
-        func update(_ kind: String, template: String, _ edit: (XMLElement) -> Void) throws {
+        func update(_ kind: String, template: String, _ edit: (XMLElement) throws -> Void) throws {
             let existing = rels.first { $0.kind == kind }
             let path = existing.map { OOXMLPackage.resolve($0.target, from: part) } ?? base + kind + ".xml"
             let doc = try pkg.xml(path) ?? XMLDocument(xmlString: template, options: [.nodePreserveWhitespace])
-            edit(doc.rootElement()!)
+            try edit(doc.rootElement()!)
             pkg.zip[path] = doc.xmlData
             if existing == nil {
                 rels.append(Relationship(id: "rIdTianova" + kind, type: OOXMLPackage.relationshipBase + kind, target: kind + ".xml"))
@@ -149,6 +180,17 @@ final class DocxDocument {
             try update("styles", template: Templates.styles) { r in styles.addedXML.forEach { r.addChild(Templates.fragment($0)) } }
         }
         if !numbering.added.isEmpty { try update("numbering", template: Templates.numbering, numbering.write) }
+        let originalNotes = Set(annotations.footnotes.filter { $0.value.isOriginal }.keys)
+        if writer.footnotes != originalNotes || writer.footnotes.contains(where: { annotations.footnotes[$0]!.edited }) {
+            let notesPart = rels.first { $0.kind == "footnotes" }.map { OOXMLPackage.resolve($0.target, from: part) } ?? base + "footnotes.xml"
+            try update("footnotes", template: Templates.footnotes) { try writeFootnotes(writer.footnotes, into: $0, &pkg, notesPart) }
+        }
+        let originalComments = Set(annotations.comments.filter { $0.value.isOriginal }.keys)
+        if writer.comments != originalComments || writer.comments.contains(where: { annotations.comments[$0]!.edited }) {
+            var gone: [String] = []
+            try update("comments", template: Templates.comments) { gone = writeComments(writer.comments, into: $0) }
+            try forgetComments(gone, &pkg, rels)
+        }
         pkg.setRelationships(rels, of: part)
 
         let xml = Data((xmlHeader + openingTag() + (root.first("background")?.xmlString ?? "")
@@ -157,6 +199,73 @@ final class DocxDocument {
         _ = try OOXMLPackage.parse(xml, name: part)
         pkg.zip[part] = xml
         return pkg.zip.serialized()
+    }
+
+    private func writeFootnotes(_ used: Set<Int>, into root: XMLElement, _ pkg: inout OOXMLPackage, _ path: String) throws {
+        var rels = try pkg.relationships(of: path)
+        let existing = root.all("footnote").filter { $0.attr("type") == nil || $0.attr("type") == "normal" }
+        for e in existing where !used.contains(e.attr("id").flatMap(Int.init) ?? .min) { e.detach() }
+        for id in used.sorted() {
+            let n = annotations.footnotes[id]!
+            let old = existing.first { $0.attr("id") == "\(id)" }
+            if old != nil, !n.edited { continue }
+            let number = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>"
+            let w = Writer(document: self, content: n.text, trailing: n.trailing, prefix: "footnote\(id)-", ids: "rIdTianovaN\(id)", lead: number)
+            let xml = xmlHeader + "<x" + Self.namespaces([:]) + "><w:footnote w:id=\"\(id)\">" + w.body() + "</w:footnote></x>"
+            let e = try OOXMLPackage.parse(Data(xml.utf8), name: path).rootElement()!.elements[0]
+            e.detach()
+            for (prefix, uri) in [("r", Templates.r)] where root.resolveNamespace(forName: prefix + ":x") == nil {
+                root.addNamespace(XMLNode.namespace(withName: prefix, stringValue: uri) as! XMLNode)
+            }
+            if let old { root.replaceChild(at: old.index, with: e) } else { root.addChild(e) }
+            // Other notes may use the same relationships, so none is removed.
+            let added = w.links.map { Relationship(id: $0.value, type: OOXMLPackage.relationshipBase + "hyperlink", target: $0.key, external: true) }
+                + w.media.map { Relationship(id: $0.id, type: OOXMLPackage.relationshipBase + "image", target: $0.target) }
+            rels.removeAll { r in added.contains { $0.id == r.id } }
+            rels += added
+            let folder = (path as NSString).deletingLastPathComponent
+            for m in w.media {
+                pkg.zip[(folder.isEmpty ? "" : folder + "/") + m.target] = m.data
+                try pkg.setContentType(extension: (m.target as NSString).pathExtension, m.type)
+            }
+        }
+        if !rels.isEmpty { pkg.setRelationships(rels, of: path) }
+    }
+
+    /// Returns the paragraph ids of the comments that were removed.
+    private func writeComments(_ used: Set<Int>, into root: XMLElement) -> [String] {
+        var gone: [String] = [], present = Set<Int>()
+        for e in root.all("comment") {
+            guard let id = e.attr("id").flatMap(Int.init), used.contains(id) else {
+                gone += e.all("p").compactMap { $0.attr("paraId") }
+                e.detach()
+                continue
+            }
+            present.insert(id)
+            if let c = annotations.comments[id], c.edited { CommentXML.replaceText(of: e, with: c.text) }
+        }
+        for id in used.subtracting(present).sorted() { root.addChild(CommentXML.make(id, annotations.comments[id]!)) }
+        return gone
+    }
+
+    /// Word keeps replies, resolved states and ids in side parts that must not mention missing comments.
+    private func forgetComments(_ paragraphs: [String], _ pkg: inout OOXMLPackage, _ rels: [Relationship]) throws {
+        guard !paragraphs.isEmpty else { return }
+        var durable = Set<String>()
+        for kind in ["commentsExtended", "commentsIds", "commentsExtensible"] {
+            guard let rel = rels.first(where: { $0.kind == kind }) else { continue }
+            let path = OOXMLPackage.resolve(rel.target, from: part)
+            guard let doc = try pkg.xml(path), let root = doc.rootElement() else { continue }
+            for e in root.elements {
+                if paragraphs.contains(e.attr("paraId") ?? "") || durable.contains(e.attr("durableId") ?? "") {
+                    e.attr("durableId").map { _ = durable.insert($0) }
+                    e.detach()
+                } else if let parent = e.attributes?.first(where: { $0.localName == "paraIdParent" }), paragraphs.contains(parent.stringValue ?? "") {
+                    parent.detach()
+                }
+            }
+            pkg.zip[path] = doc.xmlData
+        }
     }
 
     /// Relationships of `part` with its images and links regenerated and all others kept.

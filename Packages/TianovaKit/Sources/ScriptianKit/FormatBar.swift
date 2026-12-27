@@ -49,7 +49,10 @@ struct FormatBar: View {
                             TablePicker { r, c in showTable = false; editor.insertTable(rows: r, columns: c); commands.focusText() }
                         }
                     button("link", "Link (⌘K)") { commands.editLink(nil) }
+                    button("text.bubble", "Comment (⌥⌘M)") { commands.insertComment(nil) }
                     Menu {
+                        Button("Footnote…") { commands.insertFootnote(nil) }
+                        Divider()
                         Button("Header…") { commands.editHeader(nil) }
                         Button("Footer…") { commands.editFooter(nil) }
                         Divider()
@@ -59,8 +62,8 @@ struct FormatBar: View {
                     } label: { Image(systemName: "number.square") }
                         .menuStyle(.borderlessButton)
                         .frame(width: 38)
-                        .help("Header, Footer and Page Number")
-                        .accessibilityLabel("Header, Footer and Page Number")
+                        .help("Footnote, Header, Footer and Page Number")
+                        .accessibilityLabel("Footnote, Header, Footer and Page Number")
                 }
             }
             .padding(.horizontal, 14)

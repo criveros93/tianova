@@ -9,6 +9,8 @@ import UniformTypeIdentifiers
     func editLink(_ sender: Any?)
     func editHeader(_ sender: Any?)
     func editFooter(_ sender: Any?)
+    func insertFootnote(_ sender: Any?)
+    func insertComment(_ sender: Any?)
     func focusText()
 }
 
@@ -16,10 +18,12 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     let editor: Editor
     let zoom = ZoomModel()
     private var observer: NSObjectProtocol?
+    private var panelWidth = NSLayoutConstraint()
+    private weak var commentsPanel: NSView?
 
     init(editor: Editor) {
         self.editor = editor
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1140, height: 820),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.minSize = NSSize(width: 520, height: 400)
         w.tabbingMode = .preferred
@@ -44,20 +48,30 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         let bar = NSHostingView(rootView: FormatBar(editor: editor, commands: self))
         let status = NSHostingView(rootView: StatusBar(editor: editor, zoom: zoom))
         let root = NSView()
+        let panel = NSHostingView(rootView: CommentsPanel(editor: editor) { [weak self] in self?.editComment($0) })
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(panel)
+        panelWidth = panel.widthAnchor.constraint(equalToConstant: 0)
         for v in [bar, scroll, status] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
             v.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
-            v.trailingAnchor.constraint(equalTo: root.trailingAnchor).isActive = true
+            v.trailingAnchor.constraint(equalTo: v === scroll ? panel.leadingAnchor : root.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor), bar.heightAnchor.constraint(equalToConstant: 44),
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor),
+            panel.topAnchor.constraint(equalTo: bar.bottomAnchor), panel.bottomAnchor.constraint(equalTo: status.topAnchor),
+            panel.trailingAnchor.constraint(equalTo: root.trailingAnchor), panelWidth,
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 26),
         ])
         w.contentView = root
+        commentsPanel = panel
+        showComments(!editor.comments.isEmpty)
         w.initialFirstResponder = editor.text
         w.center()
+        editor.onOpenFootnote = { [weak self] in self?.editFootnote($0) }
+        editor.pagesView.onEditFootnotes = { [weak self] page in self?.chooseFootnote(onPage: page) }
         editor.pagesView.onEditMargin = { [weak self] in self?.editHeaderFooter($0) }
     }
 
@@ -161,6 +175,81 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         sheet.makeFirstResponder(model.text)
     }
 
+    // MARK: Footnotes and comments
+
+    private func present(_ make: (@escaping () -> Void) -> NSViewController, focus: NSResponder? = nil) {
+        guard let window, window.attachedSheet == nil else { return }
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentViewController = make { [weak self, weak sheet] in
+            if let sheet { self?.window?.endSheet(sheet) }
+            self?.focusText()
+        }
+        window.beginSheet(sheet)
+        if let focus { sheet.makeFirstResponder(focus) }
+    }
+
+    @objc func insertFootnote(_ s: Any?) { footnoteSheet("New Footnote", nil) { [weak self] in self?.editor.insertFootnote($0) } }
+
+    private func editFootnote(_ id: Int) {
+        guard let n = editor.document.annotations.footnotes[id] else { return }
+        footnoteSheet("Footnote \(editor.footnoteNumber(id) ?? 0)", n) { [weak self] in self?.editor.setFootnote(id, $0) }
+    }
+
+    private func footnoteSheet(_ title: String, _ note: Footnote?, _ save: @escaping ((text: NSAttributedString, trailing: Attributes)) -> Void) {
+        let model = RichTextModel(label: "Footnote text")
+        model.load(note.map { ($0.text, $0.trailing) }, base: editor.document.footnoteAttributes)
+        present({ close in
+            NSHostingController(rootView: FootnoteSheet(model: model, title: title, losses: note?.losses ?? []) { accepted in
+                close()
+                if accepted, model.textChanged || note == nil { save(model.contents) }
+            })
+        }, focus: model.text)
+    }
+
+    /// Opens the only footnote on the page, or asks which one.
+    private func chooseFootnote(onPage page: Int) {
+        let ids = editor.footnoteIDs(onPage: page)
+        if ids.count == 1 { return editFootnote(ids[0]) }
+        let menu = NSMenu()
+        for id in ids {
+            let item = NSMenuItem(title: "Edit Footnote \(editor.footnoteNumber(id) ?? 0)…", action: #selector(editFootnoteItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = id
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+    @objc private func editFootnoteItem(_ s: NSMenuItem) { editFootnote(s.tag) }
+
+    @objc func insertComment(_ s: Any?) {
+        guard let target = editor.commentTarget else { return warn("Select the text you want to comment on.") }
+        present { close in
+            NSHostingController(rootView: CommentSheet(title: "New Comment", text: "") { [weak self] body in
+                close()
+                guard let body else { return }
+                self?.editor.addComment(body, author: NSFullUserName(), to: target)
+                self?.showComments(true)
+            })
+        }
+    }
+
+    private func editComment(_ id: Int) {
+        guard let c = editor.document.annotations.comments[id] else { return }
+        present { close in
+            NSHostingController(rootView: CommentSheet(title: "Edit Comment", text: c.text) { [weak self] body in
+                close()
+                if let body { self?.editor.setComment(id, body) }
+            })
+        }
+    }
+
+    private var commentsVisible: Bool { panelWidth.constant > 0 }
+    private func showComments(_ on: Bool) {
+        panelWidth.constant = on ? 260 : 0
+        commentsPanel?.isHidden = !on
+    }
+    @objc func toggleComments(_ s: Any?) { showComments(!commentsVisible) }
+
     @objc func configurePage(_ s: Any?) {
         let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         sheet.contentViewController = NSHostingController(rootView: PageSetupSheet(page: editor.document.page) { [weak self, weak sheet] p in
@@ -201,6 +290,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         case #selector(toggleNumbers): i.state = s.list == .number ? .on : .off
         case #selector(applyStyle): i.state = s.styleLabel == i.title ? .on : .off
         case #selector(setAlignment): i.state = ["left", "center", "right", "both"][i.tag] == s.para.alignment ? .on : .off
+        case #selector(toggleComments): i.title = commentsVisible ? "Hide Comments" : "Show Comments"
         case #selector(insertTable), #selector(insertPageBreak): return !s.inTable
         case #selector(addRow), #selector(addColumn), #selector(deleteRow), #selector(deleteColumn): return editor.canEditTableStructure
         case #selector(deleteTable): return s.inTable

@@ -11,8 +11,16 @@ final class Writer {
     private var imageCount = 0
     /// Keeps image names unique across the parts of the package.
     private let prefix: String
+    /// Prefix for relationship ids.
+    private let ids: String
+    /// Runs to place at the start of the first paragraph.
+    private var lead: String
+    private(set) var footnotes = Set<Int>(), comments = Set<Int>()
+    private var commentStarts: [Int: [Int]] = [:], commentEnds: [Int: [Int]] = [:]
 
-    init(document: DocxDocument, content: NSAttributedString, trailing: Attributes, prefix: String = "tianova") {
+    init(document: DocxDocument, content: NSAttributedString, trailing: Attributes, prefix: String = "tianova", ids: String = "rIdTianova", lead: String = "") {
+        self.ids = ids
+        self.lead = lead
         self.prefix = prefix
         doc = document; self.content = content; self.trailing = trailing
     }
@@ -20,6 +28,11 @@ final class Writer {
     private struct Paragraph { var text: NSRange; var attrs: Attributes; var mark: Attributes }
 
     func body() -> String {
+        for (id, r) in content.commentRanges() where doc.annotations.comments[id] != nil {
+            comments.insert(id)
+            commentStarts[r.location, default: []].append(id)
+            commentEnds[NSMaxRange(r), default: []].append(id)
+        }
         var paragraphs: [Paragraph] = []
         let ns = content.string as NSString
         var p = 0
@@ -60,7 +73,13 @@ final class Writer {
         if id != doc.styles.defaultParagraphID { x.append("<w:pStyle w:val=\"\(id.xmlEscaped)\"/>") }
         let mark = runProperties(p.mark, id)
         if !mark.isEmpty { x.append(mark) }
-        return "<w:p>" + SchemaOrder.wrap("pPr", x, SchemaOrder.paragraph) + runs(p.text, id) + "</w:p>"
+        let first = lead
+        lead = ""
+        var body = runs(p.text, id)
+        // Comments that start or end on the paragraph mark itself.
+        let end = NSMaxRange(p.text)
+        if end < content.length { body += (p.text.length == 0 ? "" : startComments(end)) + endComments(end + 1) }
+        return "<w:p>" + SchemaOrder.wrap("pPr", x, SchemaOrder.paragraph) + first + body + "</w:p>"
     }
 
     private func runProperties(_ a: Attributes, _ id: String) -> String {
@@ -70,19 +89,28 @@ final class Writer {
         return SchemaOrder.wrap("rPr", x, SchemaOrder.run)
     }
 
+    private func startComments(_ at: Int) -> String {
+        (commentStarts.removeValue(forKey: at) ?? []).map { "<w:commentRangeStart w:id=\"\($0)\"/>" }.joined()
+    }
+    private func endComments(_ at: Int) -> String {
+        (commentEnds.removeValue(forKey: at) ?? []).map { "<w:commentRangeEnd w:id=\"\($0)\"/><w:r><w:commentReference w:id=\"\($0)\"/></w:r>" }.joined()
+    }
+
     private func runs(_ range: NSRange, _ id: String) -> String {
-        var out = "", open: String?
+        var out = startComments(range.location), open: String?
         content.enumerateAttributes(in: range) { a, r, _ in
             let url = (a[.link] as? URL)?.absoluteString ?? a[.link] as? String
             if url != open {
                 if open != nil { out += "</w:hyperlink>" }
                 if let url {
-                    let rid = links[url] ?? "rIdTianovaL\(links.count + 1)"
+                    let rid = links[url] ?? "\(ids)L\(links.count + 1)"
                     links[url] = rid
                     out += "<w:hyperlink r:id=\"\(rid)\">"
                 }
                 open = url
             }
+            out += startComments(r.location)
+            defer { out += endComments(NSMaxRange(r)) }
             if let field = a[.scField] as? String {
                 // The stored result is a placeholder: Word recalculates page fields when it lays out.
                 out += "<w:fldSimple w:instr=\" \(field.xmlEscaped) \"><w:r>" + runProperties(a, id) + "<w:t>1</w:t></w:r></w:fldSimple>"
@@ -124,6 +152,11 @@ final class Writer {
                                 "wmf": "image/x-wmf", "svg": "image/svg+xml"]
 
     private func drawing(_ t: NSTextAttachment, _ alt: String?) -> String {
+        if let note = t as? FootnoteMark {
+            guard doc.annotations.footnotes[note.id] != nil else { return "" }
+            // Word does not allow two references to the same note.
+            return footnotes.insert(note.id).inserted ? "<w:footnoteReference w:id=\"\(note.id)\"/>" : ""
+        }
         let wrapper = t.fileWrapper, own = t as? ImageAttachment
         let name = own?.name ?? wrapper?.preferredFilename ?? wrapper?.filename ?? ""
         var ext = (name as NSString).pathExtension.lowercased()
@@ -138,7 +171,7 @@ final class Writer {
 
         let id: String
         if let same = media.first(where: { $0.data == data }) { id = same.id } else {
-            id = "rIdTianovaM\(media.count + 1)"
+            id = "\(ids)M\(media.count + 1)"
             media.append(Media(id: id, target: "media/\(prefix)\(media.count + 1).\(ext)", type: Self.types[ext]!, data: data))
         }
         var size = t.bounds.size

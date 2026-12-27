@@ -7,6 +7,12 @@ final class PagesView: NSView {
     var headerFooters = HeaderFooters() { didSet { insets = [:]; needsDisplay = true } }
     /// Called on a double click in the top or bottom margin.
     var onEditMargin: (HeaderFooterSlot) -> Void = { _ in }
+    /// Footnotes of each page, ready to draw, and the height set aside for them.
+    var footnotes: [Int: NSAttributedString] = [:] { didSet { needsDisplay = true } }
+    private(set) var reserved: [Int: CGFloat] = [:]
+    /// Called on a double click on the footnotes of a page.
+    var onEditFootnotes: (Int) -> Void = { _ in }
+    private static let noteSpacing: CGFloat = 12
     private let renderer = HeaderFooterRenderer()
     private var insets: [HeaderFooterSlot: CGFloat] = [:]
     var pageCount = 0 { didSet { if pageCount != oldValue { resize() } } }
@@ -17,7 +23,19 @@ final class PagesView: NSView {
         NSRect(x: Self.gap, y: Self.gap + CGFloat(i) * (page.height + Self.gap), width: page.width, height: page.height)
     }
 
+    /// Area for the body text of a page: the space between margins minus its footnotes.
     func textRect(_ i: Int) -> NSRect {
+        var r = bodyRect(i)
+        r.size.height -= reserved[i] ?? 0
+        return r
+    }
+
+    /// Sets aside room for `notes`, always leaving some for the body.
+    func reserve(_ notes: NSAttributedString?, page i: Int) {
+        reserved[i] = notes.map { min(renderer.height($0, width: page.content.width) + Self.noteSpacing, max(0, bodyRect(i).height - 60)) }
+    }
+
+    func bodyRect(_ i: Int) -> NSRect {
         let r = pageRect(i), top = inset(.header, i), bottom = inset(.footer, i)
         return NSRect(x: r.minX + page.left, y: r.minY + top, width: page.content.width, height: max(36, page.height - top - bottom))
     }
@@ -42,10 +60,22 @@ final class PagesView: NSView {
         renderer.draw(text, at: NSPoint(x: r.minX + page.left, y: y), width: width)
     }
 
+    private func drawFootnotes(_ i: Int) {
+        guard let text = footnotes[i] else { return }
+        let r = bodyRect(i), height = reserved[i] ?? 0
+        NSGraphicsContext.saveGraphicsState()
+        NSRect(x: r.minX, y: r.maxY - height, width: r.width, height: height).clip()
+        NSColor.black.setFill()
+        NSRect(x: r.minX, y: r.maxY - height + 5, width: r.width / 3, height: 0.5).fill()
+        renderer.draw(text, at: NSPoint(x: r.minX, y: r.maxY - height + Self.noteSpacing), width: r.width)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         guard event.clickCount == 2, let i = (0..<pageCount).first(where: { pageRect($0).contains(p) }) else { return super.mouseDown(with: event) }
-        let body = textRect(i)
+        let body = bodyRect(i)
+        if footnotes[i] != nil, p.y > textRect(i).maxY, p.y <= body.maxY { return onEditFootnotes(i) }
         if p.y < body.minY { onEditMargin(headerFooters.slot(.header, page: i)) }
         else if p.y > body.maxY { onEditMargin(headerFooters.slot(.footer, page: i)) }
     }
@@ -60,7 +90,7 @@ final class PagesView: NSView {
         let screen = NSGraphicsContext.currentContextDrawingToScreen()
         if screen { drawSheets(dirty) }
         for i in 0..<pageCount where pageRect(i).intersects(dirty) {
-            // Dimmed on screen to set them apart from the body.
+            // Headers and footers are dimmed on screen to set them apart from the body.
             NSGraphicsContext.saveGraphicsState()
             pageRect(i).clip()
             let context = NSGraphicsContext.current!.cgContext
@@ -71,6 +101,7 @@ final class PagesView: NSView {
                 drawHeaderFooter(.footer, i)
             }
             if screen { context.endTransparencyLayer() }
+            drawFootnotes(i)
             NSGraphicsContext.restoreGraphicsState()
         }
     }
@@ -113,6 +144,7 @@ final class PageTextView: NSTextView {
     static let fragmentType = NSPasteboard.PasteboardType("org.tianova.scriptian.fragment")
 
     override func draw(_ dirty: NSRect) {
+        editor?.drawCommentHighlights(in: self, dirty: dirty)
         super.draw(dirty)
         editor?.drawMarkers(in: self, dirty: dirty)
     }

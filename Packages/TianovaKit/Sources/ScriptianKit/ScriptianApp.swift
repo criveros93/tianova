@@ -84,11 +84,14 @@ public enum ScriptianApp {
             menu("View", [
                 item("Zoom In", #selector(W.zoomIn(_:)), "+"), item("Zoom Out", #selector(W.zoomOut(_:)), "-"),
                 item("Actual Size", #selector(W.zoomActual(_:)), "0"), line(),
+                item("Show Comments", #selector(W.toggleComments(_:))), line(),
                 item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
             ]),
             menu("Insert", [
                 item("Image…", #selector(W.insertImage(_:))), item("Table", #selector(W.insertTable(_:))),
                 item("Link…", #selector(W.editLink(_:)), "k"), line(),
+                item("Footnote…", #selector(W.insertFootnote(_:)), "f", [.command, .option, .shift]),
+                item("Comment…", #selector(W.insertComment(_:)), "m", [.command, .option]), line(),
                 item("Header…", #selector(W.editHeader(_:))), item("Footer…", #selector(W.editFooter(_:))),
                 menu("Page Number", [
                     item("Bottom Center", #selector(W.insertPageNumber(_:)), tag: 0),

@@ -168,7 +168,7 @@ final class DocxTests: XCTestCase {
             + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId9\"/><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:cols w:num=\"2\"/></w:sectPr>"
         let d = try DocxDocument(data: makeDocx(body, extra: [("word/header1.xml", header)], rels: [rel]))
         XCTAssertEqual(d.content.string, "added")
-        XCTAssertEqual(d.losses, ["footnotes or endnotes", "tracked changes"])
+        XCTAssertEqual(d.losses, ["footnotes", "tracked changes"])
         XCTAssertEqual(d.page.width, 612)
         d.page.width = 792; d.page.height = 612
         let saved = try d.resaved(), xml = try bodyXML(saved)
