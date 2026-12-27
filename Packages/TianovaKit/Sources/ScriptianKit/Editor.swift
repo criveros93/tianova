@@ -1,0 +1,755 @@
+import AppKit
+import Combine
+import UniformTypeIdentifiers
+
+/// Estado que muestran la barra de formato y la barra inferior.
+struct EditorStatus: Equatable {
+    var run = RunProps.base, para = ParaProps.base
+    var styleID = "", styleLabel = ""
+    var list: ListKind?
+    var inTable = false
+    var page = 1, pages = 1, words = 0
+}
+
+/// Une el documento con las vistas y contiene todas las órdenes de edición.
+@MainActor
+final class Editor: NSObject, ObservableObject {
+    let document: DocxDocument
+    let storage = NSTextStorage()
+    let layout = NSLayoutManager()
+    let pagesView = PagesView()
+    let undoManager: UndoManager
+    @Published private(set) var status = EditorStatus()
+    var onChange: () -> Void = {}
+
+    /// Atributos del último párrafo del documento mientras está vacío.
+    private var trailing: Attributes?
+    private var markers: [Int: String]?
+    private var wordCount: DispatchWorkItem?
+    private var pageViews: [PageTextView] = []
+
+    init(document: DocxDocument, undoManager: UndoManager) {
+        self.document = document
+        self.undoManager = undoManager
+        super.init()
+        storage.addLayoutManager(layout)
+        layout.delegate = self
+        storage.delegate = self
+        pagesView.page = document.page
+        addPage()
+        storage.setAttributedString(document.content)
+        trailing = storage.isLastParagraphEmpty ? document.trailing : nil
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        if storage.length == 0 { text.typingAttributes = document.trailing }
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        refresh()
+        countWords()
+    }
+
+    var text: PageTextView { pageViews[0] }
+    var selection: NSRange { text.selectedRange() }
+    private var ns: NSString { storage.string as NSString }
+
+    func data() throws -> Data { try document.data(content: storage, trailing: trailing ?? fallbackTrailing) }
+
+    // MARK: Páginas
+
+    private func addPage() {
+        let i = pageViews.count
+        let container = NSTextContainer(size: pagesView.page.content)
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        let v = PageTextView(frame: pagesView.textRect(i), textContainer: container)
+        v.editor = self
+        v.isHorizontallyResizable = false
+        v.isVerticallyResizable = false
+        v.textContainerInset = .zero
+        v.drawsBackground = false
+        // El papel es blanco también en modo oscuro.
+        v.appearance = NSAppearance(named: .aqua)
+        if i == 0 {
+            v.isRichText = true
+            v.importsGraphics = true
+            v.allowsUndo = true
+            v.usesFindBar = true
+            v.isIncrementalSearchingEnabled = true
+            v.usesFontPanel = false
+            v.usesRuler = false
+            v.isContinuousSpellCheckingEnabled = true
+            v.isAutomaticQuoteSubstitutionEnabled = false
+            v.linkTextAttributes = [.cursor: NSCursor.pointingHand]
+            v.delegate = self
+        }
+        pageViews.append(v)
+        pagesView.pageCount = pageViews.count
+        pagesView.addSubview(v)
+    }
+
+    private func removePages(after last: Int) {
+        guard pageViews.count > last + 1 else { return }
+        let window = pagesView.window
+        var lostFocus = false
+        while pageViews.count > last + 1 {
+            let v = pageViews.removeLast()
+            if window?.firstResponder === v { lostFocus = true }
+            v.removeFromSuperview()
+            layout.removeTextContainer(at: pageViews.count)
+        }
+        pagesView.pageCount = pageViews.count
+        if lostFocus { DispatchQueue.main.async { [weak self] in self.map { _ = $0.pagesView.window?.makeFirstResponder($0.pageViews.last) } } }
+    }
+
+    func setPage(_ p: PageSetup) {
+        let old = document.page
+        guard p != old else { return }
+        undoManager.registerUndo(withTarget: self) { e in MainActor.assumeIsolated { e.setPage(old) } }
+        undoManager.setActionName("Configurar página")
+        document.page = p
+        pagesView.page = p
+        for (i, v) in pageViews.enumerated() {
+            v.frame = pagesView.textRect(i)
+            v.textContainer?.size = p.content
+        }
+        fitImages(NSRange(location: 0, length: storage.length))
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        refresh()
+        onChange()
+    }
+
+    func pageIndex(at location: Int) -> Int {
+        guard storage.length > 0 else { return 0 }
+        if location >= storage.length, layout.extraLineFragmentTextContainer != nil { return pageViews.count - 1 }
+        let g = layout.glyphIndexForCharacter(at: min(location, storage.length - 1))
+        guard let c = layout.textContainer(forGlyphAt: g, effectiveRange: nil) else { return 0 }
+        return layout.textContainers.firstIndex(of: c) ?? 0
+    }
+
+    func pdf() -> Data {
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        return PDFExport.data(pagesView)
+    }
+
+    // MARK: Lectura del formato
+
+    private var fallbackTrailing: Attributes {
+        guard storage.length > 0 else { return document.trailing }
+        var a = storage.attributes(at: storage.length - 1, effectiveRange: nil)
+        if a.cell != nil { a = document.attributes(style: document.styles.defaultParagraphID) }
+        return a
+    }
+
+    var currentAttributes: Attributes {
+        let s = selection
+        return s.length > 0 ? storage.attributes(at: s.location, effectiveRange: nil) : text.typingAttributes
+    }
+
+    private func paragraphRange(at location: Int) -> NSRange { ns.paragraphRange(for: NSRange(location: location, length: 0)) }
+
+    /// Texto del párrafo sin el salto final.
+    private func contents(of p: NSRange) -> NSRange {
+        var end = 0
+        ns.getParagraphStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: p.location, length: 0))
+        return NSRange(location: p.location, length: end - p.location)
+    }
+
+    func refresh() {
+        let a = currentAttributes
+        var s = status
+        s.run = RunProps(a)
+        s.para = ParaProps(a)
+        s.styleID = document.styleID(a)
+        s.styleLabel = document.styles.label(s.styleID)
+        s.list = (a[.scList] as? ListRef).map { document.numbering.kind($0.numID, $0.level) }
+        s.inTable = a.cell != nil
+        s.pages = pageViews.count
+        s.page = min(pageIndex(at: selection.location) + 1, s.pages)
+        if s != status { status = s }
+    }
+
+    private func countWords() {
+        wordCount?.cancel()
+        let job = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                var n = 0
+                self.ns.enumerateSubstrings(in: NSRange(location: 0, length: self.ns.length), options: [.byWords, .substringNotRequired]) { _, _, _, _ in n += 1 }
+                self.status.words = n
+            }
+        }
+        wordCount = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: job)
+    }
+
+    // MARK: Cambios con deshacer
+
+    @discardableResult
+    private func edit(_ range: NSRange, _ name: String, replacement: NSAttributedString? = nil, _ change: () -> Void = {}) -> Bool {
+        guard text.shouldChangeText(in: range, replacementString: replacement?.string) else { return false }
+        storage.beginEditing()
+        if let replacement { storage.replaceCharacters(in: range, with: replacement) }
+        change()
+        storage.endEditing()
+        text.didChangeText()
+        undoManager.setActionName(name)
+        return true
+    }
+
+    private func transform(_ range: NSRange, _ f: (inout Attributes) -> Void) {
+        storage.enumerateAttributes(in: range) { a, r, _ in
+            var a = a
+            f(&a)
+            storage.setAttributes(a, range: r)
+        }
+    }
+
+    func formatRuns(_ name: String, _ f: @escaping (inout RunProps) -> Void) {
+        let change = { (a: inout Attributes) in
+            var p = RunProps(a)
+            f(&p)
+            p.apply(to: &a)
+        }
+        var typing = text.typingAttributes
+        if selection.length > 0 { let r = selection; edit(r, name) { transform(r, change) } }
+        change(&typing)
+        text.typingAttributes = typing
+        if caretInTrailingParagraph { trailing = typing }
+        refresh()
+    }
+
+    private var caretInTrailingParagraph: Bool { selection.location == storage.length && storage.isLastParagraphEmpty }
+
+    /// Aplica `f` a todos los párrafos de la selección, incluido el último si está vacío.
+    func formatParagraphs(_ name: String, _ f: (inout Attributes) -> Void) {
+        let r = ns.paragraphRange(for: selection), sel = selection
+        var typing = text.typingAttributes
+        if r.length > 0 { edit(r, name) { transform(r, f) } }
+        f(&typing)
+        if NSMaxRange(sel) == storage.length, storage.isLastParagraphEmpty {
+            var t = sel.length == 0 ? typing : trailing ?? fallbackTrailing
+            if sel.length > 0 { f(&t) }
+            t.setBlocks([])
+            trailing = t
+            onChange()
+        }
+        text.typingAttributes = typing
+        invalidateMarkers()
+        relayoutEnd()
+        refresh()
+    }
+
+    private func relayoutEnd() {
+        let n = storage.length
+        if n > 0 { layout.invalidateLayout(forCharacterRange: NSRange(location: n - 1, length: 1), actualCharacterRange: nil) }
+        pageViews.last?.needsDisplay = true
+    }
+
+    func setParagraph(_ name: String, _ f: (inout ParaProps) -> Void) {
+        formatParagraphs(name) { a in
+            var p = ParaProps(a)
+            f(&p)
+            p.apply(to: &a)
+        }
+    }
+
+    func toggle(_ key: WritableKeyPath<RunProps, Bool?>, _ name: String) {
+        let on = !(RunProps(currentAttributes)[keyPath: key] ?? false)
+        formatRuns(name) { $0[keyPath: key] = on }
+    }
+    func toggleUnderline() {
+        let on = RunProps(currentAttributes).underline == "none"
+        formatRuns("Subrayado") { $0.underline = on ? "single" : "none" }
+    }
+    func toggleVertical(_ v: String) {
+        let on = RunProps(currentAttributes).vertAlign != v
+        formatRuns(v == "superscript" ? "Superíndice" : "Subíndice") { $0.vertAlign = on ? v : "baseline" }
+    }
+
+    // MARK: Estilos
+
+    /// Cambia el estilo y conserva el formato manual que difería del anterior.
+    func applyStyle(_ id: String) {
+        formatParagraphs("Estilo") { a in self.restyle(&a, to: id) }
+    }
+
+    private func restyle(_ a: inout Attributes, to id: String) {
+        let c = a[.scCharacterStyle] as? String
+        let manual = RunProps(a).diff(from: document.styles.run(document.styleID(a), character: c))
+        a[.scParagraphStyle] = id
+        a[.scParagraphExtras] = nil
+        document.styles.paragraph(id, list: nil, numbering: document.numbering).apply(to: &a)
+        document.styles.run(id, character: c).merging(manual).apply(to: &a)
+    }
+
+    func clearFormatting() {
+        let r = selection
+        let change = { (a: inout Attributes) in
+            a[.scCharacterStyle] = nil
+            a[.scRunExtras] = nil
+            self.document.styles.run(self.document.styleID(a)).apply(to: &a)
+        }
+        if r.length > 0 { edit(r, "Borrar formato") { transform(r, change) } }
+        var t = text.typingAttributes
+        change(&t)
+        text.typingAttributes = t
+        refresh()
+    }
+
+    // MARK: Listas
+
+    func toggleList(_ kind: ListKind) {
+        if status.list == kind { return setParagraph("Quitar lista") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
+        // Continúa la lista del párrafo anterior si es del mismo tipo.
+        let start = ns.paragraphRange(for: selection).location
+        var num: Int?
+        if start > 0, let l = storage.attribute(.scList, at: start - 1, effectiveRange: nil) as? ListRef,
+           document.numbering.kind(l.numID, l.level) == kind { num = l.numID }
+        setList(num ?? document.numbering.newList(kind), "Lista")
+    }
+
+    private func setList(_ num: Int, _ name: String) {
+        setParagraph(name) { p in self.place(&p, num, p.numID == 0 ? 0 : p.level ?? 0) }
+    }
+
+    private func place(_ p: inout ParaProps, _ num: Int, _ level: Int) {
+        let l = document.numbering.level(num, level)
+        p.numID = num; p.level = level
+        p.left = l?.left ?? p.left; p.firstLine = l?.firstLine ?? p.firstLine
+    }
+
+    func indent(_ delta: Int) {
+        setParagraph(delta > 0 ? "Aumentar sangría" : "Reducir sangría") { p in
+            if p.numID! > 0 {
+                let level = min(8, max(0, p.level! + delta))
+                if self.document.numbering.level(p.numID!, level) != nil { self.place(&p, p.numID!, level) }
+            } else { p.left = max(0, p.left! + 36 * CGFloat(delta)) }
+        }
+    }
+
+    private func invalidateMarkers() {
+        markers = nil
+        pageViews.forEach { $0.needsDisplay = true }
+    }
+
+    func drawMarkers(in view: PageTextView, dirty: NSRect) {
+        guard let container = view.textContainer else { return }
+        let all = markers ?? document.numbering.markers(in: storage, trailing: trailing?[.scList] as? ListRef)
+        markers = all
+        if all.isEmpty { return }
+
+        func draw(_ marker: String, _ a: Attributes, _ line: NSRect, baseline: CGFloat?) {
+            guard line.intersects(dirty), let ref = a[.scList] as? ListRef else { return }
+            var look: Attributes = [.font: a[.font] ?? NSFont.systemFont(ofSize: 11)]
+            look[.foregroundColor] = a[.foregroundColor]
+            let font = look[.font] as! NSFont
+            let indent = (a[.paragraphStyle] as? NSParagraphStyle)?.headIndent ?? 0
+            let y = baseline.map { $0 - font.ascender } ?? line.maxY - layout.defaultLineHeight(for: font)
+            (marker as NSString).draw(at: NSPoint(x: line.minX + indent + ref.firstLine, y: y), withAttributes: look)
+        }
+        let glyphs = layout.glyphRange(for: container)
+        let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        for (location, marker) in all where NSLocationInRange(location, chars) {
+            let g = layout.glyphIndexForCharacter(at: location)
+            let line = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+            draw(marker, storage.attributes(at: location, effectiveRange: nil), line, baseline: line.minY + layout.location(forGlyphAt: g).y)
+        }
+        if let m = all[storage.length], let t = trailing, layout.extraLineFragmentTextContainer === container {
+            draw(m, t, layout.extraLineFragmentRect, baseline: nil)
+        }
+    }
+
+    // MARK: Teclado
+
+    /// Intro. Devuelve false para el comportamiento normal de NSTextView.
+    func handleNewline() -> Bool {
+        let a = currentAttributes, p = paragraphRange(at: selection.location), body = contents(of: p)
+        if selection.length == 0, body.length == 0, let l = a[.scList] as? ListRef {
+            // Intro en un elemento vacío: sube de nivel o termina la lista.
+            if l.level > 0 { indent(-1) } else { setParagraph("Quitar lista") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
+            return true
+        }
+        let id = document.styleID(a), next = document.styles.next(after: id)
+        let atEnd = NSMaxRange(selection) == NSMaxRange(contents(of: paragraphRange(at: NSMaxRange(selection)))) && body.length > 0
+        undoManager.beginUndoGrouping()
+        defer { undoManager.endUndoGrouping() }
+        text.superInsertNewline()
+        if caretInTrailingParagraph { captureTrailing() }
+        if atEnd, next != id {
+            formatParagraphs("Escribir") { a in
+                a[.scCharacterStyle] = nil
+                a[.scRunExtras] = nil
+                RunProps().apply(to: &a)
+                self.restyle(&a, to: next)
+                self.document.styles.run(next).apply(to: &a)
+            }
+        }
+        return true
+    }
+
+    private func captureTrailing() {
+        var t = text.typingAttributes
+        t.setBlocks([])
+        t[.attachment] = nil
+        t[.link] = nil
+        trailing = t
+    }
+
+    /// Protege los límites de las celdas y quita la viñeta con Retroceso.
+    func handleDelete(forward: Bool) -> Bool {
+        guard selection.length == 0 else { return false }
+        let at = selection.location
+        if !forward, at == paragraphRange(at: at).location, currentAttributes[.scList] != nil {
+            setParagraph("Quitar lista") { $0.numID = 0; $0.firstLine = 0 }
+            return true
+        }
+        // Frontera que se borraría: el salto de párrafo entre dos bloques distintos.
+        let boundary = forward ? at : at - 1
+        guard boundary >= 0, boundary < storage.length, contents(of: paragraphRange(at: boundary)).upperBound == boundary else { return false }
+        let here = storage.attributes(at: boundary, effectiveRange: nil).cell
+        let after = boundary + 1 < storage.length ? storage.attributes(at: boundary + 1, effectiveRange: nil).cell : nil
+        return here !== after
+    }
+
+    func handleTab(back: Bool) -> Bool {
+        if let cell = currentAttributes.cell {
+            moveCell(from: cell, back: back)
+            return true
+        }
+        if currentAttributes[.scList] != nil, selection.location == paragraphRange(at: selection.location).location || back {
+            indent(back ? -1 : 1)
+            return true
+        }
+        return false
+    }
+
+    // MARK: Insertar
+
+    private func insertText(_ s: NSAttributedString, _ name: String) {
+        let r = selection
+        if edit(r, name, replacement: s) { text.setSelectedRange(NSRange(location: r.location + s.length, length: 0)) }
+    }
+
+    func insertPageBreak() {
+        guard currentAttributes.cell == nil else { return NSSound.beep() }
+        var a = text.typingAttributes
+        a[.link] = nil
+        insertText(NSAttributedString(string: "\u{0C}", attributes: a), "Insertar salto de página")
+    }
+
+    @discardableResult
+    func insertImage(_ data: Data, name: String) -> Bool {
+        guard NSImage(data: data) != nil else { return false }
+        let t = ImageAttachment.make(data, name: name, size: nil)
+        ImageAttachment.fit(t, in: availableSize)
+        var a = text.typingAttributes
+        a[.attachment] = t
+        a[.link] = nil
+        insertText(NSAttributedString(string: "\u{FFFC}", attributes: a), "Insertar imagen")
+        return true
+    }
+
+    private var availableSize: NSSize {
+        var s = document.page.content
+        if let c = currentAttributes.cell { s.width = max(20, c.contentWidth) }
+        s.height -= 24
+        return s
+    }
+
+    /// Prepara las imágenes pegadas o arrastradas, que llegan sin tamaño.
+    private func fitImages(_ range: NSRange) {
+        let max = NSSize(width: document.page.content.width, height: document.page.content.height - 24)
+        storage.enumerateAttribute(.attachment, in: range) { v, r, _ in
+            guard let t = v as? NSTextAttachment else { return }
+            let before = t.bounds
+            if t.bounds.width <= 0, let data = t.fileWrapper?.isRegularFile == true ? t.fileWrapper?.regularFileContents : nil,
+               let image = NSImage(data: data) {
+                t.image = image
+                t.bounds = NSRect(origin: .zero, size: image.size)
+            }
+            if t.bounds.width > 0 { ImageAttachment.fit(t, in: max) }
+            if t.bounds != before { layout.invalidateLayout(forCharacterRange: r, actualCharacterRange: nil) }
+        }
+    }
+
+    var currentLink: String? {
+        guard storage.length > 0 else { return nil }
+        let v = storage.attribute(.link, at: min(selection.location, storage.length - 1), effectiveRange: nil)
+        return (v as? URL)?.absoluteString ?? v as? String
+    }
+
+    func setLink(_ address: String?) {
+        var r = selection
+        if r.length == 0, r.location < storage.length, storage.attribute(.link, at: r.location, effectiveRange: nil) != nil {
+            _ = storage.attribute(.link, at: r.location, longestEffectiveRange: &r, in: NSRange(location: 0, length: storage.length))
+        }
+        guard let address, !address.isEmpty else {
+            guard r.length > 0 else { return }
+            edit(r, "Quitar vínculo") {
+                transform(r) { a in
+                    a[.link] = nil
+                    var p = RunProps(a)
+                    let b = self.document.styles.run(self.document.styleID(a))
+                    a[.scCharacterStyle] = nil
+                    p.color = b.color; p.underline = b.underline
+                    p.apply(to: &a)
+                }
+            }
+            return refresh()
+        }
+        let full = address.contains(":") ? address : address.contains("@") ? "mailto:" + address : "https://" + address
+        guard let url = URL(string: full) else { return NSSound.beep() }
+        let look = { (a: inout Attributes) in
+            a[.link] = url
+            var p = RunProps(a)
+            p.color = Templates.accent; p.underline = "single"
+            p.apply(to: &a)
+        }
+        if r.length > 0 { edit(r, "Insertar vínculo") { transform(r, look) } } else {
+            var a = text.typingAttributes
+            look(&a)
+            insertText(NSAttributedString(string: address, attributes: a), "Insertar vínculo")
+        }
+        refresh()
+    }
+
+    // MARK: Portapapeles
+
+    func fragment(_ range: NSRange) -> Data? {
+        let s = storage.attributedSubstring(from: range)
+        guard s.length > 0 else { return nil }
+        return try? document.data(content: s, trailing: NSMaxRange(range) == storage.length ? trailing ?? fallbackTrailing : fallbackTrailing)
+    }
+
+    func insert(fragment data: Data) -> Bool {
+        guard let other = try? DocxDocument(data: data) else { return false }
+        let target = currentAttributes
+        var s = NSMutableAttributedString(attributedString: other.content)
+        if let cell = target.cell { s = NSMutableAttributedString(attributedString: s.settingBlocks([cell])) }
+        let multi = s.string.contains("\n")
+        var nums: [Int: Int] = [:]
+        s.enumerateAttributes(in: NSRange(location: 0, length: s.length)) { a, r, _ in
+            var a = a
+            if multi {
+                // Estilos y listas se traducen a los de este documento.
+                let old = other.styles.styles[other.styleID(a)]
+                a[.scParagraphStyle] = old.flatMap { document.styles.id(named: $0.name) } ?? document.styles.defaultParagraphID
+                if let l = a[.scList] as? ListRef {
+                    let same = document.numbering.levels(l.numID) == other.numbering.levels(l.numID)
+                    let n = nums[l.numID] ?? (same ? l.numID : document.numbering.newList(levels: other.numbering.levels(l.numID)))
+                    nums[l.numID] = n
+                    a[.scList] = ListRef(numID: n, level: l.level, firstLine: l.firstLine)
+                }
+            } else { for k in NSAttributedString.Key.paragraphLevel { a[k] = target[k] } }
+            if let c = a[.scCharacterStyle] as? String, document.styles.styles[c] == nil { a[.scCharacterStyle] = nil }
+            s.setAttributes(a, range: r)
+        }
+        // Una tabla necesita empezar en su propio párrafo.
+        if s.length > 0, s.attributes(at: 0, effectiveRange: nil).cell != nil, target.cell == nil,
+           selection.location != paragraphRange(at: selection.location).location {
+            s.insert(NSAttributedString(string: "\n", attributes: target), at: 0)
+        }
+        insertText(s, "Pegar")
+        return true
+    }
+
+    /// Integra texto pegado desde otra aplicación en la celda actual.
+    func adopt(_ range: NSRange, target: Attributes) {
+        guard range.length > 0, NSMaxRange(range) <= storage.length, let cell = target.cell else { return }
+        transform(range) { $0.setBlocks([cell]) }
+    }
+
+    // MARK: Tablas
+
+    private struct TableInfo {
+        var range: NSRange
+        var table: NSTextTable
+        var cells: [(block: NSTextTableBlock, range: NSRange)]
+        var isRegular: Bool { cells.allSatisfy { $0.block.rowSpan == 1 && $0.block.columnSpan == 1 } }
+        var rows: Int { (cells.map { $0.block.startingRow }.max() ?? 0) + 1 }
+        var columns: Int { (cells.map { $0.block.startingColumn }.max() ?? 0) + 1 }
+    }
+
+    private func tableInfo() -> TableInfo? {
+        guard let table = currentAttributes.cell?.table else { return nil }
+        func cell(_ p: NSRange) -> NSTextTableBlock? {
+            guard p.length > 0, let c = storage.attributes(at: p.location, effectiveRange: nil).cell, c.table === table else { return nil }
+            return c
+        }
+        var start = paragraphRange(at: selection.location).location
+        while start > 0, case let p = paragraphRange(at: start - 1), cell(p) != nil { start = p.location }
+        var info = TableInfo(range: NSRange(location: start, length: 0), table: table, cells: [])
+        var at = start
+        while at < storage.length, case let p = paragraphRange(at: at), let c = cell(p) {
+            if let last = info.cells.last, last.block === c { info.cells[info.cells.count - 1].range.length += p.length }
+            else { info.cells.append((c, p)) }
+            at = NSMaxRange(p)
+        }
+        info.range.length = at - start
+        return info
+    }
+
+    /// Las operaciones de filas y columnas exigen una tabla sin celdas combinadas.
+    var canEditTableStructure: Bool { tableInfo()?.isRegular ?? false }
+
+    func insertTable(rows: Int, columns: Int) {
+        guard currentAttributes.cell == nil else { return NSSound.beep() }
+        let table = DocxTable.make(columns: columns, widths: Array(repeating: document.page.content.width / CGFloat(columns), count: columns), raw: nil)
+        let base = document.attributes(style: document.styles.defaultParagraphID)
+        let s = NSMutableAttributedString()
+        for r in 0..<rows {
+            for c in 0..<columns { s.append(emptyCell(newBlock(table, r, c, like: nil), base)) }
+        }
+        let p = paragraphRange(at: selection.location), body = contents(of: p)
+        var at = p.location
+        if body.length > 0 {
+            at = NSMaxRange(p)
+            if NSMaxRange(body) == at {   // último párrafo, sin salto final
+                s.insert(NSAttributedString(string: "\n", attributes: storage.attributes(at: at - 1, effectiveRange: nil)), at: 0)
+            }
+        }
+        let lead = s.length - rows * columns
+        if edit(NSRange(location: at, length: 0), "Insertar tabla", replacement: s) {
+            text.setSelectedRange(NSRange(location: at + lead, length: 0))
+        }
+    }
+
+    private func newBlock(_ t: DocxTable, _ r: Int, _ c: Int, like: NSTextTableBlock?) -> DocxCell {
+        let b = DocxCell(table: t, row: r, column: c)
+        if let like { b.copyLook(from: like) } else { DocxCell.edges.forEach { b.setBorder(0.5, DocxTable.gridColor, $0) } }
+        return b
+    }
+
+    private func emptyCell(_ b: NSTextTableBlock, _ base: Attributes) -> NSAttributedString {
+        var a = base
+        var p = ParaProps(a)
+        p.after = 0; p.before = 0
+        p.apply(to: &a)
+        a.setBlocks([b])
+        return NSAttributedString(string: "\n", attributes: a)
+    }
+
+    enum TableEdit { case addRow, addColumn, deleteRow, deleteColumn, deleteTable }
+
+    func editTable(_ op: TableEdit) {
+        guard let info = tableInfo(), let current = currentAttributes.cell else { return NSSound.beep() }
+        let R = info.rows, C = info.columns, r0 = current.startingRow, c0 = current.startingColumn
+        if op == .deleteTable || (op == .deleteRow && R == 1) || (op == .deleteColumn && C == 1) {
+            if edit(info.range, "Eliminar tabla", replacement: NSAttributedString()) { text.setSelectedRange(NSRange(location: info.range.location, length: 0)) }
+            return refresh()
+        }
+        guard info.isRegular else { return NSSound.beep() }
+
+        var rowMap = Array(0..<R), columnMap = Array(0..<C), fresh: (row: Int?, column: Int?) = (nil, nil)
+        var name = ""
+        switch op {
+        case .addRow: rowMap.insert(r0, at: r0 + 1); fresh.row = r0 + 1; name = "Insertar fila"
+        case .addColumn: columnMap.insert(c0, at: c0 + 1); fresh.column = c0 + 1; name = "Insertar columna"
+        case .deleteRow: rowMap.remove(at: r0); name = "Eliminar fila"
+        case .deleteColumn: columnMap.remove(at: c0); name = "Eliminar columna"
+        case .deleteTable: return
+        }
+        let oldWidths = (info.table as? DocxTable)?.columnWidths ?? []
+        let total = oldWidths.count >= C ? oldWidths.reduce(0, +) : document.page.content.width
+        var widths = columnMap.map { $0 < oldWidths.count ? oldWidths[$0] : total / CGFloat(C) }
+        let k = total / max(1, widths.reduce(0, +))
+        widths = widths.map { $0 * k }
+
+        let table = DocxTable.make(columns: columnMap.count, widths: widths, raw: (info.table as? DocxTable)?.rawProperties)
+        let out = NSMutableAttributedString()
+        var caret = 0
+        let focus = (min(op == .addRow ? r0 + 1 : r0, rowMap.count - 1), min(op == .addColumn ? c0 + 1 : c0, columnMap.count - 1))
+        for (r, oldR) in rowMap.enumerated() {
+            for (c, oldC) in columnMap.enumerated() {
+                if (r, c) == focus { caret = out.length }
+                let old = info.cells.first { $0.block.startingRow == oldR && $0.block.startingColumn == oldC }
+                let block = newBlock(table, r, c, like: old?.block ?? current)
+                if let old, r != fresh.row, c != fresh.column {
+                    out.append(storage.attributedSubstring(from: old.range).settingBlocks([block]))
+                } else { out.append(emptyCell(block, document.attributes(style: document.styles.defaultParagraphID))) }
+            }
+        }
+        if edit(info.range, name, replacement: out) { text.setSelectedRange(NSRange(location: info.range.location + caret, length: 0)) }
+        refresh()
+    }
+
+    private func moveCell(from cell: NSTextTableBlock, back: Bool) {
+        guard let info = tableInfo(), let i = info.cells.firstIndex(where: { $0.block === cell }) else { return }
+        let j = i + (back ? -1 : 1)
+        if j < 0 { return }
+        if j == info.cells.count { return info.isRegular ? addRowAtEnd() : NSSound.beep() }
+        let r = info.cells[j].range
+        text.setSelectedRange(NSRange(location: r.location, length: max(0, r.length - 1)))
+    }
+
+    private func addRowAtEnd() {
+        editTable(.addRow)
+        guard let info = tableInfo(), let first = info.cells.first(where: { $0.block.startingRow == info.rows - 1 }) else { return }
+        text.setSelectedRange(NSRange(location: first.range.location, length: 0))
+    }
+}
+
+// MARK: - Delegados
+
+extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTextStorageDelegate, NSTextViewDelegate {
+    func layoutManager(_ l: NSLayoutManager, didCompleteLayoutFor container: NSTextContainer?, atEnd: Bool) {
+        if let container, atEnd {
+            if let i = l.textContainers.firstIndex(of: container) { removePages(after: i) }
+        } else if container == nil || container === l.textContainers.last {
+            // Dos páginas seguidas sin contenido indican algo que no cabe en ninguna: no seguir añadiendo.
+            let empty = l.textContainers.suffix(2).filter { l.glyphRange(forBoundingRectWithoutAdditionalLayout: NSRect(origin: .zero, size: $0.size), in: $0).length == 0 }
+            if pageViews.count > 2, empty.count == 2 { return }
+            addPage()
+        }
+    }
+
+    func textStorage(_ s: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength: Int) {
+        markers = nil
+        if mask.contains(.editedCharacters), range.length > 0, (s.string as NSString).range(of: "\u{FFFC}", range: range).length > 0 {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.fitImages(NSIntersectionRange(range, NSRange(location: 0, length: self.storage.length)))
+            }
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        if storage.isLastParagraphEmpty { if trailing == nil { captureTrailing() } } else { trailing = nil }
+        invalidateMarkers()
+        refresh()
+        countWords()
+        onChange()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if selection.length == 0, caretInTrailingParagraph, let trailing { text.typingAttributes = trailing }
+        leaveLink()
+        refresh()
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+    /// Atributos para escribir junto a un vínculo o una imagen sin prolongarlos.
+    private func plain(_ a: Attributes) -> Attributes {
+        var a = a
+        a[.link] = nil; a[.attachment] = nil; a[.scImageAlt] = nil; a[.scCharacterStyle] = nil
+        let b = document.styles.run(document.styleID(a))
+        var p = RunProps(a)
+        p.color = b.color; p.underline = b.underline
+        p.apply(to: &a)
+        return a
+    }
+
+    private func leaveLink() {
+        let at = selection.location
+        guard selection.length == 0, at > 0, at <= storage.length,
+              let before = storage.attribute(.link, at: at - 1, effectiveRange: nil) as? NSObject else { return }
+        let after = at < storage.length ? storage.attribute(.link, at: at, effectiveRange: nil) as? NSObject : nil
+        if after != before { text.typingAttributes = plain(text.typingAttributes) }
+    }
+
+    /// Un documento ajeno no debe poder abrir archivos locales ni otras aplicaciones.
+    func textView(_ v: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        let url = link as? URL ?? (link as? String).flatMap(URL.init(string:))
+        if let url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) } else { NSSound.beep() }
+        return true
+    }
+}

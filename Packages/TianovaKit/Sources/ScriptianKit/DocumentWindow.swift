@@ -1,0 +1,188 @@
+import AppKit
+import Combine
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Órdenes de menú y de barra que necesitan ventana o paneles.
+@MainActor @objc protocol DocumentCommands {
+    func insertImage(_ sender: Any?)
+    func editLink(_ sender: Any?)
+    func focusText()
+}
+
+final class DocumentWindowController: NSWindowController, DocumentCommands, NSMenuItemValidation {
+    let editor: Editor
+    let zoom = ZoomModel()
+    private var observer: NSObjectProtocol?
+
+    init(editor: Editor) {
+        self.editor = editor
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 820),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.minSize = NSSize(width: 520, height: 400)
+        w.tabbingMode = .preferred
+        super.init(window: w)
+        shouldCascadeWindows = true
+
+        let scroll = NSScrollView()
+        scroll.contentView = CenteringClipView()
+        scroll.documentView = editor.pagesView
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 0.5
+        scroll.maxMagnification = 3
+        scroll.backgroundColor = .underPageBackgroundColor
+        zoom.scroll = scroll
+        observer = NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveMagnifyNotification, object: scroll, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.zoom.value = scroll.magnification }
+        }
+
+        let bar = NSHostingView(rootView: FormatBar(editor: editor, commands: self))
+        let status = NSHostingView(rootView: StatusBar(editor: editor, zoom: zoom))
+        let root = NSView()
+        for v in [bar, scroll, status] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+            v.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
+            v.trailingAnchor.constraint(equalTo: root.trailingAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor), bar.heightAnchor.constraint(equalToConstant: 44),
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor),
+            status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        w.contentView = root
+        w.initialFirstResponder = editor.text
+        w.center()
+    }
+
+    required init?(coder: NSCoder) { fatalError("sin nib") }
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    func focusText() { window?.makeFirstResponder(editor.text) }
+
+    // MARK: Formato
+
+    @objc func toggleBold(_ s: Any?) { editor.toggle(\.bold, "Negrita") }
+    @objc func toggleItalic(_ s: Any?) { editor.toggle(\.italic, "Cursiva") }
+    @objc func toggleUnderlined(_ s: Any?) { editor.toggleUnderline() }
+    @objc func toggleStrike(_ s: Any?) { editor.toggle(\.strike, "Tachado") }
+    @objc func toggleSuperscript(_ s: Any?) { editor.toggleVertical("superscript") }
+    @objc func toggleSubscript(_ s: Any?) { editor.toggleVertical("subscript") }
+    @objc func biggerText(_ s: Any?) { editor.formatRuns("Tamaño") { $0.size = min(400, $0.size! + 1) } }
+    @objc func smallerText(_ s: Any?) { editor.formatRuns("Tamaño") { $0.size = max(1, $0.size! - 1) } }
+    @objc func clearFormat(_ s: Any?) { editor.clearFormatting() }
+    @objc func applyStyle(_ s: NSMenuItem) { editor.applyStyle(editor.document.styles.id(for: BuiltinStyle.allCases[s.tag])) }
+    @objc func setAlignment(_ s: NSMenuItem) {
+        let v = ["left", "center", "right", "both"][s.tag]
+        editor.setParagraph("Alineación") { $0.alignment = v }
+    }
+    @objc func toggleBullets(_ s: Any?) { editor.toggleList(.bullet) }
+    @objc func toggleNumbers(_ s: Any?) { editor.toggleList(.number) }
+    @objc func increaseIndent(_ s: Any?) { editor.indent(1) }
+    @objc func decreaseIndent(_ s: Any?) { editor.indent(-1) }
+
+    // MARK: Tabla
+
+    @objc func insertTable(_ s: Any?) { editor.insertTable(rows: 3, columns: 3); focusText() }
+    @objc func addRow(_ s: Any?) { editor.editTable(.addRow) }
+    @objc func addColumn(_ s: Any?) { editor.editTable(.addColumn) }
+    @objc func deleteRow(_ s: Any?) { editor.editTable(.deleteRow) }
+    @objc func deleteColumn(_ s: Any?) { editor.editTable(.deleteColumn) }
+    @objc func deleteTable(_ s: Any?) { editor.editTable(.deleteTable) }
+
+    // MARK: Ver
+
+    @objc func zoomIn(_ s: Any?) { zoom.set(zoom.value + 0.1) }
+    @objc func zoomOut(_ s: Any?) { zoom.set(zoom.value - 0.1) }
+    @objc func zoomActual(_ s: Any?) { zoom.set(1) }
+
+    // MARK: Insertar
+
+    @objc func insertPageBreak(_ s: Any?) { editor.insertPageBreak() }
+
+    @objc func insertImage(_ sender: Any?) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.image]
+        p.beginSheetModal(for: window!) { [weak self] r in
+            guard let self, r == .OK, let url = p.url else { return }
+            do {
+                if !self.editor.insertImage(try Data(contentsOf: url), name: url.lastPathComponent) {
+                    self.warn("No se pudo leer la imagen «\(url.lastPathComponent)».")
+                }
+            } catch { self.presentError(error) }
+            self.focusText()
+        }
+    }
+
+    @objc func editLink(_ sender: Any?) {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = editor.currentLink ?? ""
+        field.placeholderString = "https://"
+        let a = NSAlert()
+        a.messageText = "Vínculo"
+        a.informativeText = "Escribe una dirección web o de correo."
+        a.accessoryView = field
+        a.addButton(withTitle: "Aceptar")
+        a.addButton(withTitle: "Cancelar")
+        if editor.currentLink != nil { a.addButton(withTitle: "Quitar vínculo") }
+        a.window.initialFirstResponder = field
+        a.beginSheetModal(for: window!) { [weak self] r in
+            guard let self else { return }
+            let v = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if r == .alertFirstButtonReturn, !v.isEmpty { self.editor.setLink(v) }
+            if r == .alertThirdButtonReturn { self.editor.setLink(nil) }
+            self.focusText()
+        }
+    }
+
+    @objc func configurePage(_ s: Any?) {
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentViewController = NSHostingController(rootView: PageSetupSheet(page: editor.document.page) { [weak self, weak sheet] p in
+            guard let self, let sheet else { return }
+            self.window?.endSheet(sheet)
+            if let p { self.editor.setPage(p) }
+            self.focusText()
+        })
+        window?.beginSheet(sheet)
+    }
+
+    @objc func exportPDF(_ s: Any?) {
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.pdf]
+        p.nameFieldStringValue = ((document?.displayName ?? "Documento") as NSString).deletingPathExtension + ".pdf"
+        p.beginSheetModal(for: window!) { [weak self] r in
+            guard let self, r == .OK, let url = p.url else { return }
+            do { try self.editor.pdf().write(to: url, options: .atomic) } catch { self.presentError(error) }
+        }
+    }
+
+    private func warn(_ text: String) {
+        let a = NSAlert()
+        a.messageText = text
+        a.beginSheetModal(for: window!)
+    }
+
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        let s = editor.status
+        switch i.action {
+        case #selector(toggleBold): i.state = s.run.bold == true ? .on : .off
+        case #selector(toggleItalic): i.state = s.run.italic == true ? .on : .off
+        case #selector(toggleUnderlined): i.state = s.run.underline != "none" ? .on : .off
+        case #selector(toggleStrike): i.state = s.run.strike == true ? .on : .off
+        case #selector(toggleSuperscript): i.state = s.run.vertAlign == "superscript" ? .on : .off
+        case #selector(toggleSubscript): i.state = s.run.vertAlign == "subscript" ? .on : .off
+        case #selector(toggleBullets): i.state = s.list == .bullet ? .on : .off
+        case #selector(toggleNumbers): i.state = s.list == .number ? .on : .off
+        case #selector(applyStyle): i.state = s.styleLabel == i.title ? .on : .off
+        case #selector(setAlignment): i.state = ["left", "center", "right", "both"][i.tag] == s.para.alignment ? .on : .off
+        case #selector(insertTable), #selector(insertPageBreak): return !s.inTable
+        case #selector(addRow), #selector(addColumn), #selector(deleteRow), #selector(deleteColumn): return editor.canEditTableStructure
+        case #selector(deleteTable): return s.inTable
+        default: break
+        }
+        return true
+    }
+}
