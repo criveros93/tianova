@@ -24,6 +24,7 @@ extension DocxDocument {
 func pngData(_ w: Int = 40, _ h: Int = 20) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    memset(rep.bitmapData!, 0x80, rep.bytesPerRow * h)   // the buffer is not zeroed
     return rep.representation(using: .png, properties: [:])!
 }
 
@@ -148,6 +149,16 @@ final class DocxTests: XCTestCase {
             data = try again.resaved()
             XCTAssertEqual(try OOXMLPackage(data: data).zip.names.filter { $0.contains("media/") }.count, 1)
         }
+    }
+
+    func testImagesKeepTheirOriginalFile() throws {
+        let jpeg = try XCTUnwrap(NSBitmapImageRep(data: pngData(200, 100))?.representation(using: .jpeg, properties: [:]))
+        let d = DocxDocument.blank()
+        var a = d.trailing
+        a[.attachment] = ImageAttachment.make(jpeg, name: "photo.jpg", size: nil)
+        var data = try d.data(content: NSAttributedString(string: "\u{FFFC}", attributes: a), trailing: [:])
+        data = try DocxDocument(data: data).resaved()
+        XCTAssertEqual(try OOXMLPackage(data: data).zip["word/media/tianova1.jpg"], jpeg)
     }
 
     func testUnsupportedContentIsReportedAndHeadersSurvive() throws {

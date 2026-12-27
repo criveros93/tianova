@@ -4,7 +4,7 @@ A native office suite for macOS.
 
 | Application | Purpose | Status |
 |---|---|---|
-| **Scriptian** | Documents (`.docx`) | 0.1, in development |
+| **Scriptian** | Documents (`.docx`) | 0.2, in development |
 | **Cellian** | Spreadsheets | Planned |
 | **Deckian** | Presentations | Planned |
 
@@ -24,14 +24,14 @@ swift test --package-path Packages/TianovaKit
 - `Apps/Scriptian`: application (startup, icon, permissions).
 - `scripts/make-icon.swift`: generates the Scriptian icon.
 
-## Scriptian 0.1
+## Scriptian 0.2
 
 Real pages, styles, text and paragraph formatting, multilevel lists, tables, images, links,
-find and replace, spelling, page setup, printing and PDF export.
+headers, footers and page numbers, find and replace, spelling, page setup, printing and PDF export.
 
 ### Word compatibility
 
-- **Preserved but not displayed:** headers and footers, themes, and text, paragraph and table properties that Scriptian doesn't interpret.
+- **Preserved but not displayed:** themes, and text, paragraph and table properties that Scriptian doesn't interpret.
 - **Not preserved:** tracked changes, comments, footnotes, fields (tables of contents, dates), equations, shapes, charts, nested tables, multiple sections and floating image positions. When a document contains any of these, Scriptian warns on opening and offers to work on a copy.
+- **Headers and footers:** displayed, printed and saved exactly as they came. Editing one rewrites it, and Scriptian lists anything that would be lost first.
 - **Not supported:** `.doc`, password-protected documents and strict OOXML.
-- Headers and footers are also missing from printed output and PDFs.

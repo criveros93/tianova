@@ -26,6 +26,7 @@ final class Editor: NSObject, ObservableObject {
     private var trailing: Attributes?
     private var markers: [Int: String]?
     private var wordCount: DispatchWorkItem?
+    private var trimScheduled = false
     private var pageViews: [PageTextView] = []
 
     init(document: DocxDocument, undoManager: UndoManager) {
@@ -36,12 +37,14 @@ final class Editor: NSObject, ObservableObject {
         layout.delegate = self
         storage.delegate = self
         pagesView.page = document.page
+        pagesView.headerFooters = document.headerFooters
         addPage()
         storage.setAttributedString(document.content)
         trailing = storage.isLastParagraphEmpty ? document.trailing : nil
         text.setSelectedRange(NSRange(location: 0, length: 0))
         if storage.length == 0 { text.typingAttributes = document.trailing }
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        trimPages()
         refresh()
         countWords()
     }
@@ -56,7 +59,7 @@ final class Editor: NSObject, ObservableObject {
 
     private func addPage() {
         let i = pageViews.count
-        let container = NSTextContainer(size: pagesView.page.content)
+        let container = NSTextContainer(size: pagesView.textRect(i).size)
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         let v = PageTextView(frame: pagesView.textRect(i), textContainer: container)
@@ -85,6 +88,18 @@ final class Editor: NSObject, ObservableObject {
         pagesView.addSubview(v)
     }
 
+    /// Only text ending in a line or page break has an insertion line of its own.
+    private var needsInsertionLine: Bool { storage.isLastParagraphEmpty || storage.string.hasSuffix("\u{0C}") }
+
+    /// Removes pages past the end of the text once layout has finished.
+    private func trimPages() {
+        guard layout.firstUnlaidCharacterIndex() >= storage.length else { return }
+        var end = layout.numberOfGlyphs == 0 ? pageViews[0].textContainer
+            : layout.textContainer(forGlyphAt: layout.numberOfGlyphs - 1, effectiveRange: nil)
+        if needsInsertionLine, let extra = layout.extraLineFragmentTextContainer { end = extra }
+        if let end, let last = layout.textContainers.firstIndex(of: end) { removePages(after: last) }
+    }
+
     private func removePages(after last: Int) {
         guard pageViews.count > last + 1 else { return }
         let window = pagesView.window
@@ -106,12 +121,47 @@ final class Editor: NSObject, ObservableObject {
         undoManager.setActionName("Page Setup")
         document.page = p
         pagesView.page = p
+        relayoutPages()
+    }
+
+    func setHeaderFooters(_ h: HeaderFooters, _ name: String) {
+        let old = document.headerFooters
+        undoManager.registerUndo(withTarget: self) { e in MainActor.assumeIsolated { e.setHeaderFooters(old, name) } }
+        undoManager.setActionName(name)
+        document.headerFooters = h
+        pagesView.headerFooters = h
+        relayoutPages()
+    }
+
+    /// Adds a page number to every page, in a paragraph of its own.
+    func insertPageNumber(_ kind: HeaderFooterSlot.Kind, alignment: String) {
+        var h = document.headerFooters
+        let slot = HeaderFooterSlot(kind: kind, pages: .all)
+        var a = document.headerFooterAttributes(kind)
+        var p = ParaProps(a)
+        p.alignment = alignment
+        p.apply(to: &a)
+        let number = PageField.make("PAGE", a)
+        guard var c = h.slots[slot] else {
+            h.slots[slot] = HeaderFooterContent(text: number, trailing: a, edited: true)
+            return setHeaderFooters(h, "Insert Page Number")
+        }
+        let s = NSMutableAttributedString(attributedString: c.text)
+        if s.length > 0, !s.isLastParagraphEmpty { s.append(NSAttributedString(string: "\n", attributes: s.attributes(at: s.length - 1, effectiveRange: nil).filter { $0.key != .attachment && $0.key != .scField })) }
+        s.append(number)
+        c.text = s; c.trailing = a; c.edited = true
+        h.slots[slot] = c
+        setHeaderFooters(h, "Insert Page Number")
+    }
+
+    private func relayoutPages() {
         for (i, v) in pageViews.enumerated() {
             v.frame = pagesView.textRect(i)
-            v.textContainer?.size = p.content
+            v.textContainer?.size = v.frame.size
         }
         fitImages(NSRange(location: 0, length: storage.length))
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        trimPages()
         refresh()
         onChange()
     }
@@ -126,6 +176,7 @@ final class Editor: NSObject, ObservableObject {
 
     func pdf() -> Data {
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: storage.length))
+        trimPages()
         return PDFExport.data(pagesView)
     }
 
@@ -450,20 +501,23 @@ final class Editor: NSObject, ObservableObject {
     private var availableSize: NSSize {
         var s = document.page.content
         if let c = currentAttributes.cell { s.width = max(20, c.contentWidth) }
-        s.height -= 24
+        s.height = tallestImage
         return s
     }
 
+    /// The shortest body among the first pages, which cover every kind of header.
+    private var tallestImage: CGFloat { max(24, (0..<3).map { pagesView.textRect($0).height }.min()! - 24) }
+
     /// Prepares pasted or dragged images, which arrive without a size.
     private func fitImages(_ range: NSRange) {
-        let max = NSSize(width: document.page.content.width, height: document.page.content.height - 24)
+        let max = NSSize(width: document.page.content.width, height: tallestImage)
         storage.enumerateAttribute(.attachment, in: range) { v, r, _ in
-            guard let t = v as? NSTextAttachment else { return }
+            guard var t = v as? NSTextAttachment else { return }
             let before = t.bounds
             if t.bounds.width <= 0, let data = t.fileWrapper?.isRegularFile == true ? t.fileWrapper?.regularFileContents : nil,
-               let image = NSImage(data: data) {
-                t.image = image
-                t.bounds = NSRect(origin: .zero, size: image.size)
+               NSImage(data: data) != nil {
+                t = ImageAttachment.make(data, name: t.fileWrapper?.preferredFilename ?? "", size: nil)
+                storage.addAttribute(.attachment, value: t, range: r)
             }
             if t.bounds.width > 0 { ImageAttachment.fit(t, in: max) }
             if t.bounds != before { layout.invalidateLayout(forCharacterRange: r, actualCharacterRange: nil) }
@@ -694,10 +748,20 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
         if let container, atEnd {
             if let i = l.textContainers.firstIndex(of: container) { removePages(after: i) }
         } else if container == nil || container === l.textContainers.last {
+            // AppKit may report the last page again, as unfinished, when everything is already in place.
+            if let c = container, l.numberOfGlyphs > 0, !needsInsertionLine || l.extraLineFragmentTextContainer != nil,
+               l.textContainer(forGlyphAt: l.numberOfGlyphs - 1, effectiveRange: nil, withoutAdditionalLayout: true) === c { return }
             // Two consecutive empty pages mean something fits on no page: stop adding more.
             let empty = l.textContainers.suffix(2).filter { l.glyphRange(forBoundingRectWithoutAdditionalLayout: NSRect(origin: .zero, size: $0.size), in: $0).length == 0 }
             if pageViews.count > 2, empty.count == 2 { return }
             addPage()
+        }
+        if !trimScheduled {
+            trimScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.trimScheduled = false
+                self?.trimPages()
+            }
         }
     }
 
@@ -713,6 +777,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
 
     func textDidChange(_ notification: Notification) {
         if storage.isLastParagraphEmpty { if trailing == nil { captureTrailing() } } else { trailing = nil }
+        trimPages()
         invalidateMarkers()
         refresh()
         countWords()

@@ -84,6 +84,15 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(e.pagesView.pageCount, 1)
     }
 
+    func testOpeningPageBreaksAddsNoBlankPages() throws {
+        let br = "<w:r><w:br w:type=\"page\"/></w:r>"
+        for (body, pages) in [("<w:p><w:r><w:t>a</w:t></w:r>\(br)<w:r><w:t>b</w:t></w:r></w:p>", 2),
+                              ("<w:p><w:r><w:t>a</w:t></w:r>\(br)\(br)<w:r><w:t>b</w:t></w:r></w:p>", 3),
+                              ("<w:p>\(br)</w:p><w:p/>", 2), ("<w:p/>", 1)] {
+            XCTAssertEqual(editor(try DocxDocument(data: makeDocx(body))).pagesView.pageCount, pages, body)
+        }
+    }
+
     func testTableEditing() throws {
         let e = editor()
         type(e, "above")
@@ -143,6 +152,21 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(RunProps(last).underline, "none")
     }
 
+    func testPastedImageKeepsItsFileAndFitsThePage() throws {
+        let e = editor(), png = pngData(1500, 100)
+        let file = FileWrapper(regularFileWithContents: png)
+        file.preferredFilename = "wide.png"
+        let rich = NSAttributedString(attachment: NSTextAttachment(fileWrapper: file))
+        let board = NSPasteboard(name: .init("ScriptianTestsImage"))
+        board.declareTypes([.rtfd], owner: nil)
+        board.setData(rich.rtfd(from: NSRange(location: 0, length: 1), documentAttributes: [:]), forType: .rtfd)
+        XCTAssertTrue(e.text.readSelection(from: board, type: .rtfd))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let image = try XCTUnwrap(e.storage.attribute(.attachment, at: 0, effectiveRange: nil) as? ImageAttachment)
+        XCTAssertEqual(image.original, png)
+        XCTAssertLessThanOrEqual(image.bounds.width, e.document.page.content.width)
+    }
+
     func testPageSetupUndo() {
         let e = editor()
         var p = PageSetup()
@@ -165,5 +189,17 @@ final class EditorTests: XCTestCase {
             }
         }
         walk(ScriptianApp.mainMenu())
+    }
+
+    func testTypingStaysFastInLongDocuments() {
+        let e = editor()
+        let line = String(repeating: "Lorem ipsum dolor sit amet consectetur. ", count: 14) + "\n"
+        e.insertPageNumber(.footer, alignment: "center")
+        e.text.insertText(String(repeating: line, count: 1500), replacementRange: e.selection)
+        XCTAssertGreaterThan(e.pagesView.pageCount, 200)
+        e.text.setSelectedRange(NSRange(location: 10, length: 0))
+        let time = ContinuousClock().measure { for _ in 0..<20 { e.text.insertText("x", replacementRange: e.selection) } } / 20
+        print("KEYSTROKE", time)
+        XCTAssertLessThan(time, .milliseconds(30))
     }
 }

@@ -3,7 +3,12 @@ import AppKit
 /// Vertical canvas holding the document's sheets.
 final class PagesView: NSView {
     static let gap: CGFloat = 24
-    var page = PageSetup() { didSet { resize() } }
+    var page = PageSetup() { didSet { insets = [:]; resize() } }
+    var headerFooters = HeaderFooters() { didSet { insets = [:]; needsDisplay = true } }
+    /// Called on a double click in the top or bottom margin.
+    var onEditMargin: (HeaderFooterSlot) -> Void = { _ in }
+    private let renderer = HeaderFooterRenderer()
+    private var insets: [HeaderFooterSlot: CGFloat] = [:]
     var pageCount = 0 { didSet { if pageCount != oldValue { resize() } } }
 
     override var isFlipped: Bool { true }
@@ -13,8 +18,36 @@ final class PagesView: NSView {
     }
 
     func textRect(_ i: Int) -> NSRect {
-        let r = pageRect(i)
-        return NSRect(origin: NSPoint(x: r.minX + page.left, y: r.minY + page.top), size: page.content)
+        let r = pageRect(i), top = inset(.header, i), bottom = inset(.footer, i)
+        return NSRect(x: r.minX + page.left, y: r.minY + top, width: page.content.width, height: max(36, page.height - top - bottom))
+    }
+
+    /// Margin on one side of a page: a tall header or footer pushes the body, as in Word.
+    private func inset(_ kind: HeaderFooterSlot.Kind, _ i: Int) -> CGFloat {
+        let slot = headerFooters.slot(kind, page: i)
+        if let known = insets[slot] { return known }
+        let margin = kind == .header ? page.top : page.bottom
+        let distance = kind == .header ? page.header : page.footer
+        let text = headerFooters.text(kind, page: i, count: 1)
+        let height = text.map { renderer.height($0, width: page.content.width) + distance } ?? 0
+        let value = max(margin, min(height, page.height * 0.4))
+        insets[slot] = value
+        return value
+    }
+
+    private func drawHeaderFooter(_ kind: HeaderFooterSlot.Kind, _ i: Int) {
+        guard let text = headerFooters.text(kind, page: i, count: pageCount) else { return }
+        let r = pageRect(i), width = page.content.width
+        let y = kind == .header ? r.minY + page.header : r.maxY - page.footer - renderer.height(text, width: width)
+        renderer.draw(text, at: NSPoint(x: r.minX + page.left, y: y), width: width)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard event.clickCount == 2, let i = (0..<pageCount).first(where: { pageRect($0).contains(p) }) else { return super.mouseDown(with: event) }
+        let body = textRect(i)
+        if p.y < body.minY { onEditMargin(headerFooters.slot(.header, page: i)) }
+        else if p.y > body.maxY { onEditMargin(headerFooters.slot(.footer, page: i)) }
     }
 
     private func resize() {
@@ -24,7 +57,25 @@ final class PagesView: NSView {
 
     override func draw(_ dirty: NSRect) {
         // When printing or exporting, draw only the content, not the sheet.
-        guard NSGraphicsContext.currentContextDrawingToScreen() else { return }
+        let screen = NSGraphicsContext.currentContextDrawingToScreen()
+        if screen { drawSheets(dirty) }
+        for i in 0..<pageCount where pageRect(i).intersects(dirty) {
+            // Dimmed on screen to set them apart from the body.
+            NSGraphicsContext.saveGraphicsState()
+            pageRect(i).clip()
+            let context = NSGraphicsContext.current!.cgContext
+            if screen { context.setAlpha(0.6); context.beginTransparencyLayer(auxiliaryInfo: nil) }
+            // The paper is always white, whatever the system appearance.
+            NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+                drawHeaderFooter(.header, i)
+                drawHeaderFooter(.footer, i)
+            }
+            if screen { context.endTransparencyLayer() }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func drawSheets(_ dirty: NSRect) {
         for i in 0..<pageCount where pageRect(i).insetBy(dx: -12, dy: -12).intersects(dirty) {
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()

@@ -89,6 +89,12 @@ public enum ScriptianApp {
             menu("Insert", [
                 item("Image…", #selector(W.insertImage(_:))), item("Table", #selector(W.insertTable(_:))),
                 item("Link…", #selector(W.editLink(_:)), "k"), line(),
+                item("Header…", #selector(W.editHeader(_:))), item("Footer…", #selector(W.editFooter(_:))),
+                menu("Page Number", [
+                    item("Bottom Center", #selector(W.insertPageNumber(_:)), tag: 0),
+                    item("Bottom Right", #selector(W.insertPageNumber(_:)), tag: 1),
+                    item("Top Right", #selector(W.insertPageNumber(_:)), tag: 2),
+                ]), line(),
                 item("Page Break", #selector(W.insertPageBreak(_:)), "\r"),
             ]),
             menu("Format", [

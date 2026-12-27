@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 @MainActor @objc protocol DocumentCommands {
     func insertImage(_ sender: Any?)
     func editLink(_ sender: Any?)
+    func editHeader(_ sender: Any?)
+    func editFooter(_ sender: Any?)
     func focusText()
 }
 
@@ -17,7 +19,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
 
     init(editor: Editor) {
         self.editor = editor
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 820),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.minSize = NSSize(width: 520, height: 400)
         w.tabbingMode = .preferred
@@ -56,6 +58,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         w.contentView = root
         w.initialFirstResponder = editor.text
         w.center()
+        editor.pagesView.onEditMargin = { [weak self] in self?.editHeaderFooter($0) }
     }
 
     required init?(coder: NSCoder) { fatalError("no nib") }
@@ -136,6 +139,26 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
             if r == .alertThirdButtonReturn { self.editor.setLink(nil) }
             self.focusText()
         }
+    }
+
+    @objc func editHeader(_ s: Any?) { editHeaderFooter(editor.document.headerFooters.slot(.header, page: editor.status.page - 1)) }
+    @objc func editFooter(_ s: Any?) { editHeaderFooter(editor.document.headerFooters.slot(.footer, page: editor.status.page - 1)) }
+
+    /// Tags: 0 bottom center, 1 bottom right, 2 top right.
+    @objc func insertPageNumber(_ s: NSMenuItem) { editor.insertPageNumber(s.tag == 2 ? .header : .footer, alignment: s.tag == 0 ? "center" : "right") }
+
+    private func editHeaderFooter(_ slot: HeaderFooterSlot) {
+        guard let window, window.attachedSheet == nil else { return }
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        let model = HeaderFooterModel(document: editor.document, slot: slot)
+        sheet.contentViewController = NSHostingController(rootView: HeaderFooterSheet(model: model) { [weak self, weak sheet] accepted in
+            guard let self, let sheet else { return }
+            self.window?.endSheet(sheet)
+            if accepted, let h = model.result { self.editor.setHeaderFooters(h, "Edit \(slot.kind.rawValue.capitalized)") }
+            self.focusText()
+        })
+        window.beginSheet(sheet)
+        sheet.makeFirstResponder(model.text)
     }
 
     @objc func configurePage(_ s: Any?) {

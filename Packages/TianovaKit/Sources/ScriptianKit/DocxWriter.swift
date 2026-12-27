@@ -9,8 +9,11 @@ final class Writer {
     private(set) var media: [Media] = []
     private(set) var links: [String: String] = [:]
     private var imageCount = 0
+    /// Keeps image names unique across the parts of the package.
+    private let prefix: String
 
-    init(document: DocxDocument, content: NSAttributedString, trailing: Attributes) {
+    init(document: DocxDocument, content: NSAttributedString, trailing: Attributes, prefix: String = "tianova") {
+        self.prefix = prefix
         doc = document; self.content = content; self.trailing = trailing
     }
 
@@ -80,6 +83,11 @@ final class Writer {
                 }
                 open = url
             }
+            if let field = a[.scField] as? String {
+                // The stored result is a placeholder: Word recalculates page fields when it lays out.
+                out += "<w:fldSimple w:instr=\" \(field.xmlEscaped) \"><w:r>" + runProperties(a, id) + "<w:t>1</w:t></w:r></w:fldSimple>"
+                return
+            }
             out += "<w:r>" + runProperties(a, id) + inner(content.attributedSubstring(from: r).string, a) + "</w:r>"
         }
         return out + (open == nil ? "" : "</w:hyperlink>")
@@ -116,10 +124,10 @@ final class Writer {
                                 "wmf": "image/x-wmf", "svg": "image/svg+xml"]
 
     private func drawing(_ t: NSTextAttachment, _ alt: String?) -> String {
-        let wrapper = t.fileWrapper
-        let name = wrapper?.preferredFilename ?? wrapper?.filename ?? ""
+        let wrapper = t.fileWrapper, own = t as? ImageAttachment
+        let name = own?.name ?? wrapper?.preferredFilename ?? wrapper?.filename ?? ""
         var ext = (name as NSString).pathExtension.lowercased()
-        var data = wrapper?.isRegularFile == true ? wrapper?.regularFileContents : nil
+        var data = own?.original ?? (wrapper?.isRegularFile == true ? wrapper?.regularFileContents : nil)
         if data == nil || Self.types[ext] == nil {
             // HEIC, WebP, images pasted without a file…: convert them to PNG.
             data = (data.flatMap(NSImage.init(data:)) ?? t.image)?.tiffRepresentation
@@ -131,7 +139,7 @@ final class Writer {
         let id: String
         if let same = media.first(where: { $0.data == data }) { id = same.id } else {
             id = "rIdTianovaM\(media.count + 1)"
-            media.append(Media(id: id, target: "media/tianova\(media.count + 1).\(ext)", type: Self.types[ext]!, data: data))
+            media.append(Media(id: id, target: "media/\(prefix)\(media.count + 1).\(ext)", type: Self.types[ext]!, data: data))
         }
         var size = t.bounds.size
         if size.width <= 0 { size = NSImage(data: data)?.size ?? NSSize(width: 100, height: 100) }

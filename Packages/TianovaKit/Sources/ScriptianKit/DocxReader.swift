@@ -7,8 +7,13 @@ final class Reader {
     private let styles: StyleSheet, numbering: Numbering
     private let out = NSMutableAttributedString()
     private(set) var losses: Set<String> = []
+    /// Headers and footers: page number fields become editable tags.
+    private let pageFields: Bool
+    /// Complex fields being read, innermost last. `hidden` skips a result that a tag replaces.
+    private var fields: [(instruction: String, inResult: Bool, hidden: Bool)] = []
 
-    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering) {
+    init(package: OOXMLPackage, part: String, rels: [Relationship], styles: StyleSheet, numbering: Numbering, pageFields: Bool = false) {
+        self.pageFields = pageFields
         self.package = package; self.part = part; self.styles = styles; self.numbering = numbering
         self.rels = Dictionary(rels.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -39,7 +44,7 @@ final class Reader {
                 if cell != nil { losses.insert("nested tables"); e.descendants("tc").forEach { blocks($0, cell: cell) } }
                 else { table(e) }
             case "sdt":
-                losses.insert("content controls")
+                contentControl(e)
                 if let c = e.first("sdtContent") { blocks(c, cell: cell) }
             case "customXml", "ins", "moveTo":
                 losses.insert(e.localName == "customXml" ? "custom XML" : "tracked changes"); blocks(e, cell: cell)
@@ -126,12 +131,38 @@ final class Reader {
             case "del", "moveFrom": losses.insert("tracked changes")
             case "smartTag", "customXml", "dir", "bdo": inline(e, para, id, link: link)
             case "smartTagPr", "customXmlPr": break
+            case "fldSimple" where pageFields && PageField.isSupported(e.attr("instr") ?? ""):
+                let a = runAttributes(e.first("r")?.first("rPr"), para, id)
+                out.append(PageField.make(e.attr("instr")!.trimmingCharacters(in: .whitespaces), a))
             case "fldSimple": losses.insert("fields (tables of contents, dates, references)"); inline(e, para, id, link: link)
             case "sdt":
-                losses.insert("content controls")
+                contentControl(e)
                 if let c = e.first("sdtContent") { inline(c, para, id, link: link) }
             default: ignore(e)
             }
+        }
+    }
+
+    /// Word wraps the page numbers from its gallery in a control that is safe to unwrap.
+    private func contentControl(_ e: XMLElement) {
+        if !(pageFields && e.first("sdtPr")?.first("docPartObj") != nil) { losses.insert("content controls") }
+    }
+
+    private func fieldMark(_ type: String?, _ a: Attributes) {
+        func finishInstruction() {
+            guard let f = fields.last, !f.inResult else { return }
+            let instruction = f.instruction.trimmingCharacters(in: .whitespaces)
+            let supported = PageField.isSupported(instruction)
+            if supported, !fields.dropLast().contains(where: \.hidden) { out.append(PageField.make(instruction, a)) }
+            if !supported { losses.insert("fields (tables of contents, dates, references)") }
+            fields[fields.count - 1].hidden = supported
+            fields[fields.count - 1].inResult = true
+        }
+        switch type {
+        case "begin": fields.append(("", false, false))
+        case "separate": finishInstruction()
+        case "end": finishInstruction(); _ = fields.popLast()
+        default: break
         }
     }
 
@@ -141,6 +172,11 @@ final class Reader {
         func add(_ s: String, _ a: Attributes) { out.append(NSAttributedString(string: s, attributes: a)) }
 
         for e in r.elements {
+            if pageFields {
+                if e.localName == "fldChar" { fieldMark(e.attr("fldCharType"), a); continue }
+                if e.localName == "instrText", !fields.isEmpty { fields[fields.count - 1].instruction += e.stringValue ?? ""; continue }
+                if fields.contains(where: \.hidden) { continue }
+            }
             switch e.localName {
             case "t":
                 add((e.stringValue ?? "").components(separatedBy: .newlines).joined(separator: " "), a)
@@ -260,11 +296,16 @@ final class Reader {
     }
 }
 
-enum ImageAttachment {
-    static func make(_ data: Data, name: String, size: NSSize?) -> NSTextAttachment {
-        let wrapper = FileWrapper(regularFileWithContents: data)
-        wrapper.preferredFilename = name
-        let a = NSTextAttachment(fileWrapper: wrapper)
+/// An image with its original file. NSTextAttachment re-encodes its file wrapper as PNG as soon as
+/// `image` is set, which would inflate every JPEG on save.
+final class ImageAttachment: NSTextAttachment {
+    private(set) var original = Data()
+    private(set) var name = ""
+
+    static func make(_ data: Data, name: String, size: NSSize?) -> ImageAttachment {
+        let a = ImageAttachment(data: nil, ofType: nil)
+        a.original = data
+        a.name = name
         let image = NSImage(data: data) ?? NSImage(systemSymbolName: "photo", accessibilityDescription: nil)!
         let final = size ?? image.size
         a.image = image

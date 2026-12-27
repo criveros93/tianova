@@ -49,6 +49,18 @@ struct FormatBar: View {
                             TablePicker { r, c in showTable = false; editor.insertTable(rows: r, columns: c); commands.focusText() }
                         }
                     button("link", "Link (⌘K)") { commands.editLink(nil) }
+                    Menu {
+                        Button("Header…") { commands.editHeader(nil) }
+                        Button("Footer…") { commands.editFooter(nil) }
+                        Divider()
+                        Button("Page Number, Bottom Center") { editor.insertPageNumber(.footer, alignment: "center") }
+                        Button("Page Number, Bottom Right") { editor.insertPageNumber(.footer, alignment: "right") }
+                        Button("Page Number, Top Right") { editor.insertPageNumber(.header, alignment: "right") }
+                    } label: { Image(systemName: "number.square") }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 38)
+                        .help("Header, Footer and Page Number")
+                        .accessibilityLabel("Header, Footer and Page Number")
                 }
             }
             .padding(.horizontal, 14)
