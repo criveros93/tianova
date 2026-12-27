@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Órdenes de menú y de barra que necesitan ventana o paneles.
+/// Menu and bar commands that need a window or panels.
 @MainActor @objc protocol DocumentCommands {
     func insertImage(_ sender: Any?)
     func editLink(_ sender: Any?)
@@ -58,33 +58,33 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         w.center()
     }
 
-    required init?(coder: NSCoder) { fatalError("sin nib") }
+    required init?(coder: NSCoder) { fatalError("no nib") }
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
     func focusText() { window?.makeFirstResponder(editor.text) }
 
-    // MARK: Formato
+    // MARK: Format
 
-    @objc func toggleBold(_ s: Any?) { editor.toggle(\.bold, "Negrita") }
-    @objc func toggleItalic(_ s: Any?) { editor.toggle(\.italic, "Cursiva") }
+    @objc func toggleBold(_ s: Any?) { editor.toggle(\.bold, "Bold") }
+    @objc func toggleItalic(_ s: Any?) { editor.toggle(\.italic, "Italic") }
     @objc func toggleUnderlined(_ s: Any?) { editor.toggleUnderline() }
-    @objc func toggleStrike(_ s: Any?) { editor.toggle(\.strike, "Tachado") }
+    @objc func toggleStrike(_ s: Any?) { editor.toggle(\.strike, "Strikethrough") }
     @objc func toggleSuperscript(_ s: Any?) { editor.toggleVertical("superscript") }
     @objc func toggleSubscript(_ s: Any?) { editor.toggleVertical("subscript") }
-    @objc func biggerText(_ s: Any?) { editor.formatRuns("Tamaño") { $0.size = min(400, $0.size! + 1) } }
-    @objc func smallerText(_ s: Any?) { editor.formatRuns("Tamaño") { $0.size = max(1, $0.size! - 1) } }
+    @objc func biggerText(_ s: Any?) { editor.formatRuns("Size") { $0.size = min(400, $0.size! + 1) } }
+    @objc func smallerText(_ s: Any?) { editor.formatRuns("Size") { $0.size = max(1, $0.size! - 1) } }
     @objc func clearFormat(_ s: Any?) { editor.clearFormatting() }
     @objc func applyStyle(_ s: NSMenuItem) { editor.applyStyle(editor.document.styles.id(for: BuiltinStyle.allCases[s.tag])) }
     @objc func setAlignment(_ s: NSMenuItem) {
         let v = ["left", "center", "right", "both"][s.tag]
-        editor.setParagraph("Alineación") { $0.alignment = v }
+        editor.setParagraph("Alignment") { $0.alignment = v }
     }
     @objc func toggleBullets(_ s: Any?) { editor.toggleList(.bullet) }
     @objc func toggleNumbers(_ s: Any?) { editor.toggleList(.number) }
     @objc func increaseIndent(_ s: Any?) { editor.indent(1) }
     @objc func decreaseIndent(_ s: Any?) { editor.indent(-1) }
 
-    // MARK: Tabla
+    // MARK: Table
 
     @objc func insertTable(_ s: Any?) { editor.insertTable(rows: 3, columns: 3); focusText() }
     @objc func addRow(_ s: Any?) { editor.editTable(.addRow) }
@@ -93,13 +93,13 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     @objc func deleteColumn(_ s: Any?) { editor.editTable(.deleteColumn) }
     @objc func deleteTable(_ s: Any?) { editor.editTable(.deleteTable) }
 
-    // MARK: Ver
+    // MARK: View
 
     @objc func zoomIn(_ s: Any?) { zoom.set(zoom.value + 0.1) }
     @objc func zoomOut(_ s: Any?) { zoom.set(zoom.value - 0.1) }
     @objc func zoomActual(_ s: Any?) { zoom.set(1) }
 
-    // MARK: Insertar
+    // MARK: Insert
 
     @objc func insertPageBreak(_ s: Any?) { editor.insertPageBreak() }
 
@@ -110,7 +110,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
             guard let self, r == .OK, let url = p.url else { return }
             do {
                 if !self.editor.insertImage(try Data(contentsOf: url), name: url.lastPathComponent) {
-                    self.warn("No se pudo leer la imagen «\(url.lastPathComponent)».")
+                    self.warn("The image “\(url.lastPathComponent)” could not be read.")
                 }
             } catch { self.presentError(error) }
             self.focusText()
@@ -122,12 +122,12 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         field.stringValue = editor.currentLink ?? ""
         field.placeholderString = "https://"
         let a = NSAlert()
-        a.messageText = "Vínculo"
-        a.informativeText = "Escribe una dirección web o de correo."
+        a.messageText = "Link"
+        a.informativeText = "Enter a web or email address."
         a.accessoryView = field
-        a.addButton(withTitle: "Aceptar")
-        a.addButton(withTitle: "Cancelar")
-        if editor.currentLink != nil { a.addButton(withTitle: "Quitar vínculo") }
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        if editor.currentLink != nil { a.addButton(withTitle: "Remove Link") }
         a.window.initialFirstResponder = field
         a.beginSheetModal(for: window!) { [weak self] r in
             guard let self else { return }
@@ -152,7 +152,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     @objc func exportPDF(_ s: Any?) {
         let p = NSSavePanel()
         p.allowedContentTypes = [.pdf]
-        p.nameFieldStringValue = ((document?.displayName ?? "Documento") as NSString).deletingPathExtension + ".pdf"
+        p.nameFieldStringValue = ((document?.displayName ?? "Document") as NSString).deletingPathExtension + ".pdf"
         p.beginSheetModal(for: window!) { [weak self] r in
             guard let self, r == .OK, let url = p.url else { return }
             do { try self.editor.pdf().write(to: url, options: .atomic) } catch { self.presentError(error) }

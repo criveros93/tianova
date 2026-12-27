@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Barra de formato sobre el documento.
+/// Formatting bar above the document.
 struct FormatBar: View {
     @ObservedObject var editor: Editor
     let commands: DocumentCommands
@@ -18,37 +18,37 @@ struct FormatBar: View {
                 fontControls
                 Divider().frame(height: 20)
                 HStack(spacing: 2) {
-                    toggle("bold", "Negrita (⌘B)", s.run.bold == true) { editor.toggle(\.bold, "Negrita") }
-                    toggle("italic", "Cursiva (⌘I)", s.run.italic == true) { editor.toggle(\.italic, "Cursiva") }
-                    toggle("underline", "Subrayado (⌘U)", s.run.underline != "none") { editor.toggleUnderline() }
-                    toggle("strikethrough", "Tachado", s.run.strike == true) { editor.toggle(\.strike, "Tachado") }
+                    toggle("bold", "Bold (⌘B)", s.run.bold == true) { editor.toggle(\.bold, "Bold") }
+                    toggle("italic", "Italic (⌘I)", s.run.italic == true) { editor.toggle(\.italic, "Italic") }
+                    toggle("underline", "Underline (⌘U)", s.run.underline != "none") { editor.toggleUnderline() }
+                    toggle("strikethrough", "Strikethrough", s.run.strike == true) { editor.toggle(\.strike, "Strikethrough") }
                     colorMenu
                     highlightMenu
                 }
                 Divider().frame(height: 20)
                 HStack(spacing: 2) {
-                    align("text.alignleft", "Alinear a la izquierda", "left")
-                    align("text.aligncenter", "Centrar", "center")
-                    align("text.alignright", "Alinear a la derecha", "right")
-                    align("text.justify", "Justificar", "both")
+                    align("text.alignleft", "Align Left", "left")
+                    align("text.aligncenter", "Center", "center")
+                    align("text.alignright", "Align Right", "right")
+                    align("text.justify", "Justify", "both")
                     spacingMenu
                 }
                 Divider().frame(height: 20)
                 HStack(spacing: 2) {
-                    toggle("list.bullet", "Viñetas", s.list == .bullet) { editor.toggleList(.bullet) }
-                    toggle("list.number", "Numeración", s.list == .number) { editor.toggleList(.number) }
-                    button("decrease.indent", "Reducir sangría") { editor.indent(-1) }
-                    button("increase.indent", "Aumentar sangría") { editor.indent(1) }
+                    toggle("list.bullet", "Bullets", s.list == .bullet) { editor.toggleList(.bullet) }
+                    toggle("list.number", "Numbering", s.list == .number) { editor.toggleList(.number) }
+                    button("decrease.indent", "Decrease Indent") { editor.indent(-1) }
+                    button("increase.indent", "Increase Indent") { editor.indent(1) }
                 }
                 Divider().frame(height: 20)
                 HStack(spacing: 2) {
-                    button("photo", "Insertar imagen") { commands.insertImage(nil) }
-                    button("tablecells", "Insertar tabla") { showTable = true }
+                    button("photo", "Insert Image") { commands.insertImage(nil) }
+                    button("tablecells", "Insert Table") { showTable = true }
                         .disabled(s.inTable)
                         .popover(isPresented: $showTable, arrowEdge: .bottom) {
                             TablePicker { r, c in showTable = false; editor.insertTable(rows: r, columns: c); commands.focusText() }
                         }
-                    button("link", "Vínculo (⌘K)") { commands.editLink(nil) }
+                    button("link", "Link (⌘K)") { commands.editLink(nil) }
                 }
             }
             .padding(.horizontal, 14)
@@ -65,32 +65,32 @@ struct FormatBar: View {
             }
         } label: { menuLabel(s.styleLabel, 96) }
         .fixedSize()
-        .help("Estilo de párrafo")
-        .accessibilityLabel("Estilo de párrafo")
+        .help("Paragraph Style")
+        .accessibilityLabel("Paragraph Style")
     }
 
     private var fontControls: some View {
         HStack(spacing: 4) {
             Menu {
                 ForEach(Self.families, id: \.self) { f in
-                    Button(f) { editor.formatRuns("Fuente") { $0.fontName = f } }
+                    Button(f) { editor.formatRuns("Font") { $0.fontName = f } }
                 }
             } label: { menuLabel(s.run.fontName ?? "", 116) }
             .fixedSize()
-            .help("Fuente")
-            .accessibilityLabel("Fuente")
+            .help("Font")
+            .accessibilityLabel("Font")
             Menu {
                 ForEach(Self.sizes, id: \.self) { v in
-                    Button("\(Int(v))") { editor.formatRuns("Tamaño") { $0.size = v } }
+                    Button("\(Int(v))") { editor.formatRuns("Size") { $0.size = v } }
                 }
             } label: { menuLabel(sizeLabel, 26) }
             .fixedSize()
-            .help("Tamaño de fuente")
-            .accessibilityLabel("Tamaño de fuente")
+            .help("Font Size")
+            .accessibilityLabel("Font Size")
         }
     }
 
-    /// NSPopUpButton ignora los marcos de SwiftUI: el ancho fijo se consigue con una imagen de texto.
+    /// NSPopUpButton ignores SwiftUI frames, so the fixed width comes from an image of the text.
     private func menuLabel(_ text: String, _ width: CGFloat) -> some View {
         Image(nsImage: Self.label(text, width)).renderingMode(.template)
     }
@@ -110,16 +110,16 @@ struct FormatBar: View {
     private var sizeLabel: String { Double(s.run.size ?? 11).formatted(.number.precision(.fractionLength(0...1))) }
 
     private var colorMenu: some View {
-        paletteMenu("character", "Color de texto", current: s.run.color, [
-            ("Automático", "auto"), ("Azul Scriptian", Templates.accent), ("Gris", "5A6B7B"), ("Rojo", "C0392B"),
-            ("Naranja", "D35400"), ("Verde", "1E8449"), ("Turquesa", "148F77"), ("Morado", "6C3FC5"), ("Blanco", "FFFFFF"),
-        ]) { c in editor.formatRuns("Color de texto") { $0.color = c } }
+        paletteMenu("character", "Text Color", current: s.run.color, [
+            ("Automatic", "auto"), ("Scriptian Blue", Templates.accent), ("Gray", "5A6B7B"), ("Red", "C0392B"),
+            ("Orange", "D35400"), ("Green", "1E8449"), ("Teal", "148F77"), ("Purple", "6C3FC5"), ("White", "FFFFFF"),
+        ]) { c in editor.formatRuns("Text Color") { $0.color = c } }
     }
 
     private var highlightMenu: some View {
-        paletteMenu("highlighter", "Resaltado", current: s.run.background, [
-            ("Ninguno", "none"), ("Amarillo", "FFFF00"), ("Verde", "00FF00"), ("Celeste", "00FFFF"), ("Rosa", "FF00FF"), ("Gris", "C0C0C0"),
-        ]) { c in editor.formatRuns("Resaltado") { $0.background = c } }
+        paletteMenu("highlighter", "Highlight", current: s.run.background, [
+            ("None", "none"), ("Yellow", "FFFF00"), ("Green", "00FF00"), ("Cyan", "00FFFF"), ("Pink", "FF00FF"), ("Gray", "C0C0C0"),
+        ]) { c in editor.formatRuns("Highlight") { $0.background = c } }
     }
 
     private func paletteMenu(_ icon: String, _ help: String, current: String?, _ colors: [(String, String)], _ pick: @escaping (String) -> Void) -> some View {
@@ -154,20 +154,20 @@ struct FormatBar: View {
     private var spacingMenu: some View {
         Menu {
             ForEach([1, 1.15, 1.5, 2], id: \.self) { (v: CGFloat) in
-                Button(Double(v).formatted()) { editor.setParagraph("Interlineado") { $0.line = v; $0.lineRule = "auto" } }
+                Button(Double(v).formatted()) { editor.setParagraph("Line Spacing") { $0.line = v; $0.lineRule = "auto" } }
             }
             Divider()
-            Button("Sin espacio tras el párrafo") { editor.setParagraph("Espaciado") { $0.after = 0 } }
-            Button("Con espacio tras el párrafo") { editor.setParagraph("Espaciado") { $0.after = 8 } }
+            Button("No Space After Paragraph") { editor.setParagraph("Spacing") { $0.after = 0 } }
+            Button("Add Space After Paragraph") { editor.setParagraph("Spacing") { $0.after = 8 } }
         } label: { Image(systemName: "arrow.up.and.down.text.horizontal") }
             .menuStyle(.borderlessButton)
             .frame(width: 38)
-            .help("Interlineado y espaciado")
-            .accessibilityLabel("Interlineado y espaciado")
+            .help("Line and Paragraph Spacing")
+            .accessibilityLabel("Line and Paragraph Spacing")
     }
 
     private func align(_ icon: String, _ help: String, _ v: String) -> some View {
-        toggle(icon, help, s.para.alignment == v) { editor.setParagraph("Alineación") { $0.alignment = v } }
+        toggle(icon, help, s.para.alignment == v) { editor.setParagraph("Alignment") { $0.alignment = v } }
     }
 
     private func button(_ icon: String, _ help: String, _ action: @escaping () -> Void) -> some View {
@@ -189,13 +189,13 @@ struct FormatBar: View {
 }
 
 extension Color {
-    /// Azul del logotipo, más claro en modo oscuro para mantener el contraste.
+    /// Logo blue, lighter in dark mode to keep enough contrast.
     static let scriptian = Color(nsColor: NSColor(name: nil) {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(hex: "7FA8FF")! : NSColor(hex: Templates.accent)!
     })
 }
 
-/// Cuadrícula para elegir el tamaño de una tabla nueva.
+/// Grid for choosing the size of a new table.
 private struct TablePicker: View {
     let pick: (Int, Int) -> Void
     @State private var rows = 3
@@ -219,10 +219,10 @@ private struct TablePicker: View {
             }
             .accessibilityHidden(true)
             HStack {
-                Stepper("Filas: \(rows)", value: $rows, in: 1...100)
-                Stepper("Columnas: \(columns)", value: $columns, in: 1...20)
+                Stepper("Rows: \(rows)", value: $rows, in: 1...100)
+                Stepper("Columns: \(columns)", value: $columns, in: 1...20)
             }
-            Button("Insertar tabla de \(rows) × \(columns)") { pick(rows, columns) }.keyboardShortcut(.defaultAction)
+            Button("Insert \(rows) × \(columns) Table") { pick(rows, columns) }.keyboardShortcut(.defaultAction)
         }
         .padding(12)
     }
@@ -234,13 +234,13 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Text("Página \(editor.status.page) de \(editor.status.pages)")
-            Text(editor.status.words == 1 ? "1 palabra" : "\(editor.status.words) palabras")
+            Text("Page \(editor.status.page) of \(editor.status.pages)")
+            Text(editor.status.words == 1 ? "1 word" : "\(editor.status.words) words")
             Spacer()
             Slider(value: Binding(get: { zoom.value }, set: { zoom.set($0) }), in: 0.5...3).frame(width: 140)
                 .controlSize(.mini).accessibilityLabel("Zoom")
-            Button("\(Int((zoom.value * 100).rounded())) %") { zoom.set(1) }
-                .buttonStyle(.plain).frame(width: 48, alignment: .trailing).help("Tamaño real")
+            Button("\(Int((zoom.value * 100).rounded()))%") { zoom.set(1) }
+                .buttonStyle(.plain).frame(width: 48, alignment: .trailing).help("Actual Size")
         }
         .font(.caption)
         .monospacedDigit()
@@ -264,11 +264,11 @@ final class ZoomModel: ObservableObject {
     }
 }
 
-/// Hoja «Configurar página».
+/// "Page Setup" sheet.
 struct PageSetupSheet: View {
     @State var page: PageSetup
     let done: (PageSetup?) -> Void
-    private static let papers: [(String, CGFloat, CGFloat)] = [("A4", 595.3, 841.9), ("Carta", 612, 792), ("Oficio (Legal)", 612, 1008), ("A5", 419.55, 595.3)]
+    private static let papers: [(String, CGFloat, CGFloat)] = [("A4", 595.3, 841.9), ("Letter", 612, 792), ("Legal", 612, 1008), ("A5", 419.55, 595.3)]
 
     private var landscape: Bool { page.width > page.height }
     private var paper: Int {
@@ -287,27 +287,27 @@ struct PageSetupSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Configurar página").font(.headline)
+            Text("Page Setup").font(.headline)
             Form {
-                Picker("Papel:", selection: Binding(get: { paper }, set: { set($0, landscape) })) {
+                Picker("Paper:", selection: Binding(get: { paper }, set: { set($0, landscape) })) {
                     ForEach(Self.papers.indices, id: \.self) { Text(Self.papers[$0].0).tag($0) }
-                    if paper < 0 { Text("Personalizado").tag(-1) }
+                    if paper < 0 { Text("Custom").tag(-1) }
                 }
-                Picker("Orientación:", selection: Binding(get: { landscape }, set: { set(paper, $0) })) {
-                    Text("Vertical").tag(false)
-                    Text("Horizontal").tag(true)
+                Picker("Orientation:", selection: Binding(get: { landscape }, set: { set(paper, $0) })) {
+                    Text("Portrait").tag(false)
+                    Text("Landscape").tag(true)
                 }
                 .pickerStyle(.segmented)
-                margin("Margen superior (cm):", \.top)
-                margin("Margen inferior (cm):", \.bottom)
-                margin("Margen izquierdo (cm):", \.left)
-                margin("Margen derecho (cm):", \.right)
+                margin("Top margin (cm):", \.top)
+                margin("Bottom margin (cm):", \.bottom)
+                margin("Left margin (cm):", \.left)
+                margin("Right margin (cm):", \.right)
             }
-            if !valid { Text("Los márgenes no dejan espacio para el texto.").font(.caption).foregroundStyle(.red) }
+            if !valid { Text("The margins leave no room for text.").font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("Cancelar") { done(nil) }.keyboardShortcut(.cancelAction)
-                Button("Aceptar") { done(page) }.keyboardShortcut(.defaultAction).disabled(!valid)
+                Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
+                Button("OK") { done(page) }.keyboardShortcut(.defaultAction).disabled(!valid)
             }
         }
         .padding(20)

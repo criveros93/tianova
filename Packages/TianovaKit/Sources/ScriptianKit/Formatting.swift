@@ -1,15 +1,15 @@
 import AppKit
 import TianovaOOXML
 
-/// Atributos propios que acompañan al texto para conservar la semántica de Word.
+/// Custom attributes that travel with the text to preserve Word's semantics.
 extension NSAttributedString.Key {
-    static let scParagraphStyle = Self("ScriptianParagraphStyle")   // String: id de estilo
-    static let scCharacterStyle = Self("ScriptianCharacterStyle")   // String: id de estilo
+    static let scParagraphStyle = Self("ScriptianParagraphStyle")   // String: style id
+    static let scCharacterStyle = Self("ScriptianCharacterStyle")   // String: style id
     static let scList = Self("ScriptianList")                       // ListRef
-    static let scParagraphExtras = Self("ScriptianParagraphExtras") // [String]: XML que no interpretamos
+    static let scParagraphExtras = Self("ScriptianParagraphExtras") // [String]: XML we don't interpret
     static let scRunExtras = Self("ScriptianRunExtras")             // [String]
-    static let scFontName = Self("ScriptianFontName")               // String: fuente original no instalada
-    static let scBaseSize = Self("ScriptianBaseSize")               // CGFloat: tamaño real de super/subíndices
+    static let scFontName = Self("ScriptianFontName")               // String: original font, not installed
+    static let scBaseSize = Self("ScriptianBaseSize")               // CGFloat: actual size of super/subscripts
     static let scImageAlt = Self("ScriptianImageAlt")               // String
 
     static let paragraphLevel: [NSAttributedString.Key] = [.paragraphStyle, .scParagraphStyle, .scList, .scParagraphExtras]
@@ -20,7 +20,7 @@ typealias Attributes = [NSAttributedString.Key: Any]
 struct ListRef: Hashable {
     var numID: Int
     var level: Int
-    /// Posición del marcador respecto a la sangría izquierda (negativa = francesa).
+    /// Marker position relative to the left indent (negative = hanging).
     var firstLine: CGFloat
 }
 
@@ -37,7 +37,7 @@ extension NSColor {
         guard hex.count == 6, let v = Int(hex, radix: 16) else { return nil }
         self.init(srgbRed: CGFloat(v >> 16) / 255, green: CGFloat(v >> 8 & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
     }
-    /// nil para colores dinámicos del sistema: equivalen al color automático.
+    /// nil for dynamic system colors: they are equivalent to the automatic color.
     var hex: String? {
         guard type != .catalog, let c = usingColorSpace(.sRGB) else { return nil }
         let f = { (x: CGFloat) in Int((min(max(x, 0), 1) * 255).rounded()) }
@@ -52,15 +52,15 @@ let highlightColors: [String: String] = [
     "lightGray": "C0C0C0", "black": "000000", "white": "FFFFFF",
 ]
 
-// MARK: - Formato de carácter
+// MARK: - Character formatting
 
 struct RunProps: Equatable {
     var fontName: String?
     var size: CGFloat?
     var bold, italic, strike: Bool?
-    var underline: String?   // valor de w:u; «none» = sin subrayar
-    var color: String?       // hex o «auto»
-    var background: String?  // hex o «none»
+    var underline: String?   // w:u value; "none" = no underline
+    var color: String?       // hex or "auto"
+    var background: String?  // hex or "none"
     var vertAlign: String?   // baseline, superscript, subscript
 
     static let base = RunProps(fontName: "Times New Roman", size: 10, bold: false, italic: false, strike: false,
@@ -76,7 +76,7 @@ struct RunProps: Equatable {
                  color: o.color ?? color, background: o.background ?? background, vertAlign: o.vertAlign ?? vertAlign)
     }
 
-    /// Solo lo que difiere de `basis`.
+    /// Only what differs from `basis`.
     func diff(from b: RunProps) -> RunProps {
         func d<T: Equatable>(_ k: KeyPath<RunProps, T?>) -> T? { self[keyPath: k] == b[keyPath: k] ? nil : self[keyPath: k] }
         return RunProps(fontName: d(\.fontName), size: d(\.size), bold: d(\.bold), italic: d(\.italic),
@@ -108,7 +108,7 @@ struct RunProps: Equatable {
         vertAlign = e.first("vertAlign")?.attr("val")
     }
 
-    /// Lee el formato completo de unos atributos de texto.
+    /// Reads the full formatting from text attributes.
     init(_ a: Attributes) {
         let font = a[.font] as? NSFont ?? NSFont(name: "Helvetica", size: 12)!
         let traits = NSFontManager.shared.traits(of: font)
@@ -125,7 +125,7 @@ struct RunProps: Equatable {
                   vertAlign: sup > 0 ? "superscript" : sup < 0 ? "subscript" : "baseline")
     }
 
-    /// Escribe el formato, dejando intactos los demás atributos.
+    /// Writes the formatting, leaving other attributes untouched.
     func apply(to a: inout Attributes) {
         let p = Self.base.merging(self)
         let raised = p.vertAlign != "baseline"
@@ -140,7 +140,7 @@ struct RunProps: Equatable {
         a[.backgroundColor] = NSColor(hex: p.background!)
     }
 
-    /// Fuente pedida o, si no está instalada (Calibri, Aptos…), una parecida con `exact` a false.
+    /// The requested font or, if not installed (Calibri, Aptos…), a similar one with `exact` set to false.
     private static func font(_ name: String, _ size: CGFloat, _ bold: Bool, _ italic: Bool) -> (NSFont, exact: Bool) {
         let m = NSFontManager.shared
         var traits: NSFontTraitMask = []
@@ -157,7 +157,7 @@ struct RunProps: Equatable {
         return (find(serif ? "Times New Roman" : "Helvetica Neue") ?? find("Helvetica") ?? .systemFont(ofSize: size), false)
     }
 
-    /// Elementos XML, sin envolver, de las propiedades presentes.
+    /// Unwrapped XML elements for the properties that are present.
     var xml: [String] {
         var x: [String] = []
         func flag(_ v: Bool?, _ n: String) { if let v { x.append(v ? "<w:\(n)/>" : "<w:\(n) w:val=\"0\"/>") } }
@@ -179,7 +179,7 @@ struct RunProps: Equatable {
                                      "highlight", "u", "shd", "vertAlign"]
 }
 
-// MARK: - Formato de párrafo
+// MARK: - Paragraph formatting
 
 struct TabStop: Equatable {
     var position: CGFloat
@@ -190,7 +190,7 @@ struct TabStop: Equatable {
 struct ParaProps: Equatable {
     var alignment: String?   // left, center, right, both
     var left, right, firstLine, before, after: CGFloat?
-    var line: CGFloat?       // múltiplo si lineRule es auto; puntos en otro caso
+    var line: CGFloat?       // multiple if lineRule is auto; points otherwise
     var lineRule: String?    // auto, atLeast, exact
     var tabs: [TabStop]?
     var numID, level: Int?
@@ -292,7 +292,7 @@ struct ParaProps: Equatable {
         }
         if p.numID! > 0 {
             a[.scList] = ListRef(numID: p.numID!, level: p.level!, firstLine: p.firstLine!)
-            // El marcador se dibuja aparte; el texto empieza tras él.
+            // The marker is drawn separately; the text starts after it.
             s.firstLineHeadIndent = p.firstLine! < 0 ? p.left! : p.left! + p.firstLine! + 18
         } else {
             a[.scList] = nil
@@ -301,7 +301,7 @@ struct ParaProps: Equatable {
         a[.paragraphStyle] = s
     }
 
-    /// XML de las diferencias respecto a `b`. Ambos deben estar completos.
+    /// XML for the differences from `b`. Both must be complete.
     func xml(from b: ParaProps) -> [String] {
         var x: [String] = []
         let near = { (p: CGFloat?, q: CGFloat?) in abs((p ?? 0) - (q ?? 0)) < 0.03 }
@@ -337,7 +337,7 @@ struct ParaProps: Equatable {
     static let known: Set<String> = ["pStyle", "numPr", "tabs", "spacing", "ind", "jc", "rPr", "sectPr", "pageBreakBefore"]
 }
 
-/// Orden que exige el esquema de WordprocessingML; Word rechaza archivos que no lo respetan.
+/// Order required by the WordprocessingML schema; Word rejects files that don't follow it.
 enum SchemaOrder {
     static let paragraph = index("pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange")
     static let run = index("rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath")

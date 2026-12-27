@@ -1,7 +1,7 @@
 import AppKit
 import TianovaOOXML
 
-/// Convierte el texto con atributos en el contenido de w:body.
+/// Converts attributed text into the contents of w:body.
 final class Writer {
     struct Media { var id, target, type: String; var data: Data }
 
@@ -40,14 +40,14 @@ final class Writer {
             var j = i
             while j < paragraphs.count, paragraphs[j].attrs.cell?.table === table { j += 1 }
             out += self.table(table, Array(paragraphs[i..<j]))
-            // Word exige un párrafo entre dos tablas y al final del documento.
+            // Word requires a paragraph between two tables and at the end of the document.
             if j == paragraphs.count || paragraphs[j].attrs.cell != nil { out += "<w:p/>" }
             i = j
         }
         return out
     }
 
-    // MARK: Párrafos
+    // MARK: Paragraphs
 
     private func paragraph(_ p: Paragraph) -> String {
         let id = doc.styleID(p.attrs)
@@ -109,7 +109,7 @@ final class Writer {
         return out
     }
 
-    // MARK: Imágenes
+    // MARK: Images
 
     private static let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
                                 "bmp": "image/bmp", "tif": "image/tiff", "tiff": "image/tiff", "emf": "image/x-emf",
@@ -121,7 +121,7 @@ final class Writer {
         var ext = (name as NSString).pathExtension.lowercased()
         var data = wrapper?.isRegularFile == true ? wrapper?.regularFileContents : nil
         if data == nil || Self.types[ext] == nil {
-            // HEIC, WebP, imágenes pegadas sin archivo…: se convierten a PNG.
+            // HEIC, WebP, images pasted without a file…: convert them to PNG.
             data = (data.flatMap(NSImage.init(data:)) ?? t.image)?.tiffRepresentation
                 .flatMap(NSBitmapImageRep.init(data:))?.representation(using: .png, properties: [:])
             ext = "png"
@@ -139,15 +139,15 @@ final class Writer {
         imageCount += 1
         let descr = alt.map { " descr=\"\($0.xmlEscaped)\"" } ?? ""
         return "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"\(cx)\" cy=\"\(cy)\"/>"
-            + "<wp:docPr id=\"\(imageCount)\" name=\"Imagen \(imageCount)\"\(descr)/>"
+            + "<wp:docPr id=\"\(imageCount)\" name=\"Image \(imageCount)\"\(descr)/>"
             + "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
-            + "<pic:nvPicPr><pic:cNvPr id=\"\(imageCount)\" name=\"Imagen \(imageCount)\"/><pic:cNvPicPr/></pic:nvPicPr>"
+            + "<pic:nvPicPr><pic:cNvPr id=\"\(imageCount)\" name=\"Image \(imageCount)\"/><pic:cNvPicPr/></pic:nvPicPr>"
             + "<pic:blipFill><a:blip r:embed=\"\(id)\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
             + "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"\(cx)\" cy=\"\(cy)\"/></a:xfrm>"
             + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"
     }
 
-    // MARK: Tablas
+    // MARK: Tables
 
     private func table(_ table: NSTextTable, _ paragraphs: [Paragraph]) -> String {
         var cells: [(block: NSTextTableBlock, xml: String)] = []

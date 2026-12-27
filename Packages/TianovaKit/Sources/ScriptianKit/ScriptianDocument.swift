@@ -1,7 +1,7 @@
 import AppKit
 import TianovaOOXML
 
-/// Documento de texto .docx. AppKit aporta el autoguardado, las versiones y «Abrir recientes».
+/// A .docx text document. AppKit provides autosave, versions and "Open Recent".
 @objc(ScriptianDocument)
 public final class ScriptianDocument: NSDocument {
     static let docx = "org.openxmlformats.wordprocessingml.document"
@@ -20,7 +20,7 @@ public final class ScriptianDocument: NSDocument {
     public override func read(from data: Data, ofType typeName: String) throws {
         model = try DocxDocument(data: data)
         guard let window = windowControllers.first else { return }
-        // «Volver a» una versión anterior: se sustituye la ventana por otra con el contenido leído.
+        // Reverting to an earlier version: replace the window with one showing the content just read.
         removeWindowController(window)
         window.close()
         undoManager?.removeAllActions()
@@ -38,22 +38,22 @@ public final class ScriptianDocument: NSDocument {
         warnAboutLosses()
     }
 
-    /// El autoguardado escribe sobre el original: antes de editar hay que avisar de lo que se perdería.
+    /// Autosave writes over the original, so warn about what would be lost before any editing.
     private func warnAboutLosses() {
         guard !model.losses.isEmpty, fileURL != nil, let window = windowForSheet, window.attachedSheet == nil else { return }
         let a = NSAlert()
         a.alertStyle = .warning
-        a.messageText = "Scriptian no puede conservar todo el contenido de este documento"
-        a.informativeText = "Al guardarlo se perdería o cambiaría: " + model.losses.sorted().joined(separator: ", ")
-            + ".\n\nSi trabajas en una copia, el archivo original no se modifica."
-        a.addButton(withTitle: "Trabajar en una copia")
-        a.addButton(withTitle: "Editar el original")
+        a.messageText = "Scriptian can’t preserve everything in this document"
+        a.informativeText = "Saving it would remove or change: " + model.losses.sorted().joined(separator: ", ")
+            + ".\n\nIf you work on a copy, the original file is not modified."
+        a.addButton(withTitle: "Work on a Copy")
+        a.addButton(withTitle: "Edit Original")
         a.beginSheetModal(for: window) { [weak self] r in
             guard let self, r == .alertFirstButtonReturn else { return }
             let name = (self.displayName as NSString).deletingPathExtension
             self.fileURL = nil
             self.fileModificationDate = nil
-            self.displayName = name + " (copia)"
+            self.displayName = name + " (copy)"
             self.updateChangeCount(.changeDone)
         }
     }

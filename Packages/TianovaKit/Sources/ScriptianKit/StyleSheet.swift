@@ -34,8 +34,8 @@ struct StyleDef {
     }
 }
 
-/// Estilos que Scriptian ofrece siempre. `rawValue` es el nombre invariable de Word:
-/// el id cambia con el idioma («Heading1», «Ttulo1»…), el nombre no.
+/// Styles Scriptian always offers. `rawValue` is Word's invariant name:
+/// the id changes with the language ("Heading1", "Ttulo1"…), the name doesn't.
 enum BuiltinStyle: String, CaseIterable {
     case normal = "Normal", title = "Title", subtitle = "Subtitle"
     case heading1 = "heading 1", heading2 = "heading 2", heading3 = "heading 3", quote = "Quote"
@@ -43,12 +43,12 @@ enum BuiltinStyle: String, CaseIterable {
     var label: String {
         switch self {
         case .normal: return "Normal"
-        case .title: return "Título"
-        case .subtitle: return "Subtítulo"
-        case .heading1: return "Encabezado 1"
-        case .heading2: return "Encabezado 2"
-        case .heading3: return "Encabezado 3"
-        case .quote: return "Cita"
+        case .title: return "Title"
+        case .subtitle: return "Subtitle"
+        case .heading1: return "Heading 1"
+        case .heading2: return "Heading 2"
+        case .heading3: return "Heading 3"
+        case .quote: return "Quote"
         }
     }
 }
@@ -58,7 +58,7 @@ final class StyleSheet {
     private var order: [String] = []
     private var defaultRun = RunProps.base, defaultPara = ParaProps.base
     private(set) var defaultParagraphID = "Normal"
-    /// Estilos integrados que el documento no traía y hay que añadir al guardar.
+    /// Built-in styles the document lacked, to be added on save.
     private(set) var addedXML: [String] = []
     let theme: Theme
 
@@ -77,7 +77,7 @@ final class StyleSheet {
         styles[s.id] = s
     }
 
-    /// Cadena de herencia, de la raíz al estilo. Tolera ciclos.
+    /// Inheritance chain, from the root to the style. Tolerates cycles.
     private func chain(_ id: String?) -> [StyleDef] {
         var out: [StyleDef] = [], seen = Set<String>(), current = id
         while let c = current, seen.insert(c).inserted, let s = styles[c] { out.insert(s, at: 0); current = s.basedOn }
@@ -88,8 +88,8 @@ final class StyleSheet {
         (chain(paragraphID) + chain(character)).reduce(defaultRun) { $0.merging($1.run) }
     }
 
-    /// Propiedades completas del estilo. La sangría del nivel de lista va por debajo de la del
-    /// estilo cuando la lista viene del estilo, y por encima cuando es directa.
+    /// Full properties of the style. The list level's indent ranks below the style's
+    /// when the list comes from the style, and above it when the list is direct.
     func paragraph(_ id: String, list: (numID: Int, level: Int)?, numbering: Numbering) -> ParaProps {
         let own = chain(id).reduce(ParaProps()) { $0.merging($1.para) }
         var p = defaultPara.merging(own)
@@ -108,7 +108,7 @@ final class StyleSheet {
         order.first { styles[$0]!.type == "paragraph" && styles[$0]!.name.lowercased() == name.lowercased() }
     }
 
-    /// Id del estilo integrado; lo crea si el documento no lo tiene.
+    /// Id of the built-in style; creates it if the document lacks it.
     func id(for b: BuiltinStyle) -> String {
         if let id = id(named: b.rawValue) { return id }
         if b == .normal { return defaultParagraphID }
@@ -126,7 +126,7 @@ final class StyleSheet {
 
     func next(after id: String) -> String { styles[id]?.next.flatMap { styles[$0] == nil ? nil : $0 } ?? id }
 
-    /// Lista para el selector: los integrados y después los rápidos propios del documento.
+    /// Entries for the style picker: built-ins first, then the document's own quick styles.
     var menu: [(label: String, builtin: BuiltinStyle?, id: String?)] {
         let names = Set(BuiltinStyle.allCases.map { $0.rawValue.lowercased() })
         return BuiltinStyle.allCases.map { ($0.label, $0, nil) } + order.compactMap { id in
@@ -141,7 +141,7 @@ final class StyleSheet {
     }
 }
 
-// MARK: - Listas
+// MARK: - Lists
 
 struct ListLevel: Equatable {
     var format, text: String
@@ -201,7 +201,7 @@ final class Numbering {
         return num
     }
 
-    /// Marcador de cada párrafo de lista, indexado por la posición donde empieza el párrafo.
+    /// Marker of each list paragraph, keyed by the location where the paragraph starts.
     func markers(in s: NSAttributedString, trailing: ListRef?) -> [Int: String] {
         var out: [Int: String] = [:], counters: [Int: [Int: Int]] = [:], overridden = Set<Int>()
         func visit(_ ref: ListRef, at location: Int) {
@@ -234,7 +234,7 @@ final class Numbering {
     }
 
     private static func bullet(_ t: String) -> String {
-        // Word usa las fuentes Symbol y Wingdings, con códigos de la zona privada.
+        // Word uses the Symbol and Wingdings fonts, with private use area codes.
         ["\u{F0B7}": "•", "\u{F0A7}": "▪", "o": "◦", "\u{F0D8}": "➢", "\u{F0FC}": "✓", "\u{F076}": "❖"][t]
             ?? (t.unicodeScalars.contains { (0xE000...0xF8FF).contains($0.value) } || t.isEmpty ? "•" : t)
     }
@@ -259,7 +259,7 @@ final class Numbering {
         }
     }
 
-    /// Añade las listas nuevas al XML. Los abstractNum deben preceder a los num.
+    /// Adds the new lists to the XML. abstractNum elements must precede num elements.
     func write(into root: XMLElement) {
         for a in added {
             var x = "<w:abstractNum w:abstractNumId=\"\(a.abstract)\"><w:multiLevelType w:val=\"hybridMultilevel\"/>"

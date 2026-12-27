@@ -7,21 +7,21 @@ public enum OOXMLError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notAZip: return "El archivo no es un documento válido."
-        case .encrypted: return "El documento está protegido con contraseña o usa un formato antiguo de Office."
-        case .corrupt(let d): return "El documento está dañado (\(d))."
-        case .unsupported(let d): return "El documento usa una variante no compatible (\(d))."
-        case .tooLarge: return "El contenido del documento es demasiado grande."
+        case .notAZip: return "The file is not a valid document."
+        case .encrypted: return "The document is password-protected or uses a legacy Office format."
+        case .corrupt(let d): return "The document is damaged (\(d))."
+        case .unsupported(let d): return "The document uses an unsupported variant (\(d))."
+        case .tooLarge: return "The document's contents are too large."
         }
     }
 }
 
-/// Lector y escritor ZIP mínimo (métodos «stored» y «deflate», sin ZIP64).
+/// Minimal ZIP reader and writer ("stored" and "deflate" methods, no ZIP64).
 public struct ZipArchive {
     public private(set) var names: [String] = []
     private var entries: [String: Data] = [:]
 
-    /// Límite del contenido descomprimido, contra archivos ZIP maliciosos.
+    /// Cap on uncompressed content, against malicious ZIP files.
     static let maxTotalSize = 512 * 1024 * 1024
 
     public init() {}
@@ -41,7 +41,7 @@ public struct ZipArchive {
         guard b.count >= 22, b[0] == 0x50, b[1] == 0x4B else { throw OOXMLError.notAZip }
 
         func u16(_ i: Int) throws -> Int {
-            guard i >= 0, i + 2 <= b.count else { throw OOXMLError.corrupt("ZIP truncado") }
+            guard i >= 0, i + 2 <= b.count else { throw OOXMLError.corrupt("truncated ZIP") }
             return Int(b[i]) | Int(b[i + 1]) << 8
         }
         func u32(_ i: Int) throws -> Int { try u16(i) | u16(i + 2) << 16 }
@@ -49,7 +49,7 @@ public struct ZipArchive {
         var end = b.count - 22
         let lowest = max(0, end - 65_535)
         while end >= lowest, try u32(end) != 0x0605_4B50 { end -= 1 }
-        guard end >= lowest else { throw OOXMLError.corrupt("sin directorio ZIP") }
+        guard end >= lowest else { throw OOXMLError.corrupt("missing ZIP directory") }
 
         let count = try u16(end + 10)
         var p = try u32(end + 16)
@@ -57,12 +57,12 @@ public struct ZipArchive {
 
         var total = 0
         for _ in 0..<count {
-            guard try u32(p) == 0x0201_4B50 else { throw OOXMLError.corrupt("directorio ZIP") }
+            guard try u32(p) == 0x0201_4B50 else { throw OOXMLError.corrupt("ZIP directory") }
             let flags = try u16(p + 8), method = try u16(p + 10), crc = try u32(p + 16)
             let packed = try u32(p + 20), size = try u32(p + 24)
             let nameLen = try u16(p + 28), extra = try u16(p + 30), comment = try u16(p + 32)
             let local = try u32(p + 42)
-            guard p + 46 + nameLen <= b.count else { throw OOXMLError.corrupt("nombre ZIP") }
+            guard p + 46 + nameLen <= b.count else { throw OOXMLError.corrupt("ZIP name") }
             let name = String(decoding: b[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
             p += 46 + nameLen + extra + comment
             if name.hasSuffix("/") { continue }
@@ -78,7 +78,7 @@ public struct ZipArchive {
             switch method {
             case 0: content = raw
             case 8: content = try Self.inflate(raw, size: size, name: name)
-            default: throw OOXMLError.unsupported("compresión ZIP \(method)")
+            default: throw OOXMLError.unsupported("ZIP compression \(method)")
             }
             guard content.count == size, Self.crc(content) == UInt32(crc) else { throw OOXMLError.corrupt(name) }
             self[name] = content
@@ -92,7 +92,7 @@ public struct ZipArchive {
             let content = entries[name]!, nameData = Data(name.utf8)
             let deflated = Self.deflate(content)
             let body = deflated ?? content
-            // versión, bandera UTF-8, método, hora, fecha (1980-01-01), CRC, tamaños, nombre, extra
+            // version, UTF-8 flag, method, time, date (1980-01-01), CRC, sizes, name, extra
             var common = le(20, 2) + le(0x0800, 2) + le(deflated == nil ? 0 : 8, 2)
             common += le(0, 2) + le(0x21, 2) + le(Int(Self.crc(content)), 4)
             common += le(body.count, 4) + le(content.count, 4) + le(nameData.count, 2) + le(0, 2)
@@ -125,7 +125,7 @@ public struct ZipArchive {
         return out
     }
 
-    /// Devuelve nil cuando comprimir no reduce el tamaño.
+    /// Returns nil when compression doesn't reduce the size.
     private static func deflate(_ data: Data) -> Data? {
         guard data.count > 64 else { return nil }
         var out = Data(count: data.count)

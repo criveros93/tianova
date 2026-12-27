@@ -1,14 +1,14 @@
-// Dibuja el icono de Scriptian según resources/logos/all_logos.png.
-// Uso: swift scripts/make-icon.swift Apps/Scriptian/Scriptian/Assets.xcassets/AppIcon.appiconset
+// Draws the Scriptian icon based on resources/logos/all_logos.png.
+// Usage: swift scripts/make-icon.swift Apps/Scriptian/Scriptian/Assets.xcassets/AppIcon.appiconset
 import AppKit
 
 func color(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
 }
 
-func draw() {   // lienzo de 1024; el icono ocupa 824, como marca la plantilla de macOS
+func draw() {   // 1024 canvas; the icon takes up 824, as the macOS template specifies
     let box = NSRect(x: 100, y: 100, width: 824, height: 824), k = box.width / 164
-    // Coordenadas del logotipo original: 164 × 164, origen arriba a la izquierda.
+    // Original logo coordinates: 164 × 164, origin at the top left.
     func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: box.minX + x * k, y: box.maxY - y * k) }
     func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect { NSRect(origin: pt(x, y + h), size: NSSize(width: w * k, height: h * k)) }
 

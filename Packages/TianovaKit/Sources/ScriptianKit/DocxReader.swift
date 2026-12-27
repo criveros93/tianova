@@ -1,7 +1,7 @@
 import AppKit
 import TianovaOOXML
 
-/// Convierte w:body en texto con atributos. Los párrafos se separan con «\n».
+/// Converts w:body into attributed text. Paragraphs are separated by "\n".
 final class Reader {
     private let package: OOXMLPackage, part: String, rels: [String: Relationship]
     private let styles: StyleSheet, numbering: Numbering
@@ -29,40 +29,40 @@ final class Reader {
         return (out, trailing)
     }
 
-    // MARK: Bloques
+    // MARK: Blocks
 
     private func blocks(_ parent: XMLElement, cell: DocxCell?) {
         for e in parent.elements {
             switch e.localName {
             case "p": paragraph(e, cell)
             case "tbl":
-                if cell != nil { losses.insert("tablas anidadas"); e.descendants("tc").forEach { blocks($0, cell: cell) } }
+                if cell != nil { losses.insert("nested tables"); e.descendants("tc").forEach { blocks($0, cell: cell) } }
                 else { table(e) }
             case "sdt":
-                losses.insert("controles de contenido")
+                losses.insert("content controls")
                 if let c = e.first("sdtContent") { blocks(c, cell: cell) }
             case "customXml", "ins", "moveTo":
-                losses.insert(e.localName == "customXml" ? "XML personalizado" : "control de cambios"); blocks(e, cell: cell)
-            case "del", "moveFrom": losses.insert("control de cambios")
+                losses.insert(e.localName == "customXml" ? "custom XML" : "tracked changes"); blocks(e, cell: cell)
+            case "del", "moveFrom": losses.insert("tracked changes")
             case "sectPr", "tcPr", "tblPr", "trPr": break
             default: ignore(e)
             }
         }
     }
 
-    /// Marcas sin efecto visible que se pueden descartar; todo lo demás se declara como pérdida.
+    /// Marks with no visible effect can be dropped; everything else is reported as a loss.
     private func ignore(_ e: XMLElement) {
         switch e.localName ?? "" {
         case "proofErr", "lastRenderedPageBreak", "permStart", "permEnd", "rPr", "pPr", "bookmarkEnd": break
         case "bookmarkStart":
-            if e.attr("name")?.hasPrefix("_") != true { losses.insert("marcadores") }
-        case "commentRangeStart", "commentRangeEnd", "commentReference", "annotationRef": losses.insert("comentarios")
-        case "footnoteReference", "endnoteReference": losses.insert("notas al pie o finales")
-        case "fldChar", "instrText", "fldData": losses.insert("campos (índices, fechas, referencias)")
-        case "oMath", "oMathPara": losses.insert("ecuaciones")
-        case "pict", "object", "drawing", "AlternateContent": losses.insert("formas, gráficos u objetos")
-        case let n where n.hasPrefix("move") || n == "delText" || n.hasPrefix("customXml"): losses.insert("control de cambios")
-        default: losses.insert("elementos no reconocidos (\(e.localName ?? "?"))")
+            if e.attr("name")?.hasPrefix("_") != true { losses.insert("bookmarks") }
+        case "commentRangeStart", "commentRangeEnd", "commentReference", "annotationRef": losses.insert("comments")
+        case "footnoteReference", "endnoteReference": losses.insert("footnotes or endnotes")
+        case "fldChar", "instrText", "fldData": losses.insert("fields (tables of contents, dates, references)")
+        case "oMath", "oMathPara": losses.insert("equations")
+        case "pict", "object", "drawing", "AlternateContent": losses.insert("shapes, charts or objects")
+        case let n where n.hasPrefix("move") || n == "delText" || n.hasPrefix("customXml"): losses.insert("tracked changes")
+        default: losses.insert("unrecognized elements (\(e.localName ?? "?"))")
         }
     }
 
@@ -71,10 +71,10 @@ final class Reader {
         for e in props?.elements ?? [] where !known.contains(e.localName ?? "") {
             switch e.localName ?? "" {
             case "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "tcPrChange", "cellIns", "cellDel", "cellMerge":
-                losses.insert("control de cambios")
+                losses.insert("tracked changes")
             default:
                 if e.prefix == "w" { kept.append(e.xmlString) }
-                else if e.localName != "ligatures" { losses.insert("efectos de texto") }
+                else if e.localName != "ligatures" { losses.insert("text effects") }
             }
         }
         return kept.isEmpty ? nil : kept
@@ -83,7 +83,7 @@ final class Reader {
     private func paragraph(_ p: XMLElement, _ cell: DocxCell?) {
         let pPr = p.first("pPr")
         let id = pPr?.first("pStyle")?.attr("val").flatMap { styles.styles[$0] == nil ? nil : $0 } ?? styles.defaultParagraphID
-        if pPr?.first("sectPr") != nil { losses.insert("varias secciones") }
+        if pPr?.first("sectPr") != nil { losses.insert("multiple sections") }
 
         let direct = ParaProps(xml: pPr)
         let own = styles.paragraph(id, list: nil, numbering: numbering)
@@ -97,7 +97,7 @@ final class Reader {
             out.append(NSAttributedString(string: "\u{0C}", attributes: runAttributes(nil, a, id)))
         }
         inline(p, a, id, link: nil)
-        // La marca de párrafo lleva su propio formato.
+        // The paragraph mark carries its own formatting.
         out.append(NSAttributedString(string: "\n", attributes: runAttributes(pPr?.first("rPr"), a, id)))
     }
 
@@ -110,7 +110,7 @@ final class Reader {
         return a
     }
 
-    // MARK: Texto
+    // MARK: Text
 
     private func inline(_ parent: XMLElement, _ para: Attributes, _ id: String, link: String?) {
         for e in parent.elements {
@@ -119,16 +119,16 @@ final class Reader {
             case "hyperlink":
                 var target = e.attr("id").flatMap { rels[$0] }?.target
                 if let anchor = e.attr("anchor") {
-                    if target == nil { losses.insert("vínculos internos") } else { target! += "#" + anchor }
+                    if target == nil { losses.insert("internal links") } else { target! += "#" + anchor }
                 }
                 inline(e, para, id, link: target)
-            case "ins", "moveTo": losses.insert("control de cambios"); inline(e, para, id, link: link)
-            case "del", "moveFrom": losses.insert("control de cambios")
+            case "ins", "moveTo": losses.insert("tracked changes"); inline(e, para, id, link: link)
+            case "del", "moveFrom": losses.insert("tracked changes")
             case "smartTag", "customXml", "dir", "bdo": inline(e, para, id, link: link)
             case "smartTagPr", "customXmlPr": break
-            case "fldSimple": losses.insert("campos (índices, fechas, referencias)"); inline(e, para, id, link: link)
+            case "fldSimple": losses.insert("fields (tables of contents, dates, references)"); inline(e, para, id, link: link)
             case "sdt":
-                losses.insert("controles de contenido")
+                losses.insert("content controls")
                 if let c = e.first("sdtContent") { inline(c, para, id, link: link) }
             default: ignore(e)
             }
@@ -149,7 +149,7 @@ final class Reader {
             case "br":
                 switch e.attr("type") {
                 case "page": add("\u{0C}", a)
-                case "column": losses.insert("saltos de columna"); add("\u{2028}", a)
+                case "column": losses.insert("column breaks"); add("\u{2028}", a)
                 default: add("\u{2028}", a)
                 }
             case "noBreakHyphen": add("\u{2011}", a)
@@ -172,11 +172,11 @@ final class Reader {
         guard let frame = drawing.elements.first, let blip = drawing.descendants("blip").first,
               let rel = blip.attr("embed").flatMap({ rels[$0] }), !rel.external,
               let data = package.zip[OOXMLPackage.resolve(rel.target, from: part)]
-        else { losses.insert("formas, gráficos u objetos"); return }
-        if frame.localName == "anchor" { losses.insert("posición de imágenes flotantes") }
-        if drawing.descendants("pic").count > 1 { losses.insert("formas, gráficos u objetos") }
-        if drawing.descendants("srcRect").first?.attributes?.isEmpty == false { losses.insert("recorte de imágenes") }
-        if let rot = drawing.descendants("xfrm").first?.attr("rot"), rot != "0" { losses.insert("rotación de imágenes") }
+        else { losses.insert("shapes, charts or objects"); return }
+        if frame.localName == "anchor" { losses.insert("floating image positions") }
+        if drawing.descendants("pic").count > 1 { losses.insert("shapes, charts or objects") }
+        if drawing.descendants("srcRect").first?.attributes?.isEmpty == false { losses.insert("image cropping") }
+        if let rot = drawing.descendants("xfrm").first?.attr("rot"), rot != "0" { losses.insert("image rotation") }
 
         let extent = frame.first("extent")
         let emu = { (s: String?) in s.flatMap(Double.init).map { CGFloat($0) / 12_700 } }
@@ -187,14 +187,14 @@ final class Reader {
         out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
     }
 
-    // MARK: Tablas
+    // MARK: Tables
 
     private func table(_ t: XMLElement) {
         let tblPr = t.first("tblPr")
-        if tblPr?.first("tblpPr") != nil { losses.insert("posición de tablas flotantes") }
+        if tblPr?.first("tblpPr") != nil { losses.insert("floating table positions") }
         let rows = t.elements.flatMap { e -> [XMLElement] in
             if e.localName == "tr" { return [e] }
-            if ["sdt", "ins", "customXml"].contains(e.localName) { losses.insert("controles de contenido"); return e.descendants("tr") }
+            if ["sdt", "ins", "customXml"].contains(e.localName) { losses.insert("content controls"); return e.descendants("tr") }
             return []
         }
         func int(_ e: XMLElement?) -> Int? { e?.attr("val").flatMap(Int.init) }
@@ -218,7 +218,7 @@ final class Reader {
         guard columns > 0 else { return }
         var widths = t.first("tblGrid")?.all("gridCol").map { twips($0.attr("w")) ?? 0 } ?? []
         if widths.count < columns || widths.contains(where: { $0 <= 0 }) {
-            // Sin rejilla fiable: se usan los anchos de las celdas.
+            // No reliable grid: use the cell widths.
             widths = Array(repeating: 450 / CGFloat(columns), count: columns)
             for c in cells where c.span == 1 {
                 let w = c.xml.first("tcPr")?.first("tcW")
@@ -272,7 +272,7 @@ enum ImageAttachment {
         return a
     }
 
-    /// Reduce la imagen, sin deformarla, para que quepa en la página.
+    /// Shrinks the image proportionally so that it fits on the page.
     static func fit(_ a: NSTextAttachment, in max: NSSize) {
         let s = a.bounds.size
         let k = min(1, max.width / Swift.max(s.width, 1), max.height / Swift.max(s.height, 1))

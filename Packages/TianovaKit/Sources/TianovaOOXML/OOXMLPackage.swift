@@ -7,11 +7,11 @@ public struct Relationship: Equatable {
     public init(id: String, type: String, target: String, external: Bool = false) {
         self.id = id; self.type = type; self.target = target; self.external = external
     }
-    /// Último componente del tipo: «image», «hyperlink», «styles»…
+    /// Last component of the type: "image", "hyperlink", "styles"…
     public var kind: String { type.components(separatedBy: "/").last ?? type }
 }
 
-/// Paquete OOXML (docx, xlsx, pptx): partes, relaciones y tipos de contenido.
+/// OOXML package (docx, xlsx, pptx): parts, relationships and content types.
 public struct OOXMLPackage {
     public static let relationshipBase = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
     public var zip: ZipArchive
@@ -36,7 +36,7 @@ public struct OOXMLPackage {
         } catch { throw OOXMLError.corrupt(name) }
     }
 
-    // MARK: Relaciones
+    // MARK: Relationships
 
     static func relsPath(_ part: String) -> String {
         let ns = part as NSString
@@ -61,7 +61,7 @@ public struct OOXMLPackage {
         zip[Self.relsPath(part)] = Data((s + "</Relationships>").utf8)
     }
 
-    /// Convierte el destino de una relación en la ruta de la parte dentro del paquete.
+    /// Resolves a relationship target to the part's path inside the package.
     public static func resolve(_ target: String, from part: String) -> String {
         if target.hasPrefix("/") { return String(target.dropFirst()) }
         var path = part.split(separator: "/").dropLast().map(String.init)
@@ -71,7 +71,7 @@ public struct OOXMLPackage {
         return path.joined(separator: "/")
     }
 
-    // MARK: Tipos de contenido
+    // MARK: Content types
 
     public mutating func setContentType(extension ext: String, _ type: String) throws {
         try addContentType(element: "Default", key: "Extension", value: ext, type)
@@ -82,11 +82,11 @@ public struct OOXMLPackage {
     }
 
     private mutating func addContentType(element: String, key: String, value: String, _ type: String) throws {
-        guard let doc = try xml("[Content_Types].xml"), let root = doc.rootElement() else { throw OOXMLError.corrupt("tipos") }
+        guard let doc = try xml("[Content_Types].xml"), let root = doc.rootElement() else { throw OOXMLError.corrupt("content types") }
         if root.all(element).contains(where: { $0.attr(key)?.lowercased() == value.lowercased() }) { return }
         let e = XMLElement(name: element, uri: root.uri)
         e.setAttributesWith([key: value, "ContentType": type])
-        // Los «Default» van antes que los «Override».
+        // "Default" elements go before "Override" elements.
         root.insertChild(e, at: element == "Default" ? 0 : root.childCount)
         zip["[Content_Types].xml"] = doc.xmlData
     }
@@ -99,14 +99,14 @@ public extension XMLElement {
     func all(_ local: String) -> [XMLElement] { elements.filter { $0.localName == local } }
     func first(_ local: String) -> XMLElement? { elements.first { $0.localName == local } }
     func attr(_ local: String) -> String? { attributes?.first { $0.localName == local }?.stringValue }
-    /// Busca descendientes en profundidad por nombre local.
+    /// Depth-first search for descendants by local name.
     func descendants(_ local: String) -> [XMLElement] {
         elements.flatMap { ($0.localName == local ? [$0] : []) + $0.descendants(local) }
     }
 }
 
 public extension String {
-    /// Escapa para XML y descarta los caracteres de control que XML 1.0 no admite.
+    /// Escapes for XML and drops the control characters XML 1.0 doesn't allow.
     var xmlEscaped: String {
         var s = ""
         for u in unicodeScalars {

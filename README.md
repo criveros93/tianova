@@ -1,37 +1,37 @@
 # Tianova
 
-Suite ofimática nativa para macOS.
+A native office suite for macOS.
 
-| Aplicación | Uso | Estado |
+| Application | Purpose | Status |
 |---|---|---|
-| **Scriptian** | Documentos (`.docx`) | 0.1, en desarrollo |
-| **Cellian** | Hojas de cálculo | Pendiente |
-| **Deckian** | Presentaciones | Pendiente |
+| **Scriptian** | Documents (`.docx`) | 0.1, in development |
+| **Cellian** | Spreadsheets | Planned |
+| **Deckian** | Presentations | Planned |
 
-## Compilar
+## Building
 
-Requiere macOS 14 o posterior y Xcode 16 o posterior. No hay dependencias externas.
+Requires macOS 14 or later and Xcode 16 or later. There are no external dependencies.
 
 ```sh
-open Apps/Scriptian/Scriptian.xcodeproj      # y pulsar ⌘R
+open Apps/Scriptian/Scriptian.xcodeproj      # then press ⌘R
 swift test --package-path Packages/TianovaKit
 ```
 
-## Estructura
+## Structure
 
-- `Packages/TianovaKit/Sources/TianovaOOXML`: contenedor ZIP y OOXML, común a las tres aplicaciones.
-- `Packages/TianovaKit/Sources/ScriptianKit`: lectura y escritura de `.docx`, editor e interfaz.
-- `Apps/Scriptian`: aplicación (arranque, icono, permisos).
-- `scripts/make-icon.swift`: genera el icono de Scriptian.
+- `Packages/TianovaKit/Sources/TianovaOOXML`: ZIP and OOXML container, shared by all three applications.
+- `Packages/TianovaKit/Sources/ScriptianKit`: `.docx` reading and writing, editor and interface.
+- `Apps/Scriptian`: application (startup, icon, permissions).
+- `scripts/make-icon.swift`: generates the Scriptian icon.
 
 ## Scriptian 0.1
 
-Páginas reales, estilos, formato de texto y párrafo, listas multinivel, tablas, imágenes, vínculos,
-buscar y reemplazar, ortografía, configuración de página, impresión y exportación a PDF.
+Real pages, styles, text and paragraph formatting, multilevel lists, tables, images, links,
+find and replace, spelling, page setup, printing and PDF export.
 
-### Compatibilidad con Word
+### Word compatibility
 
-- **Se conserva aunque no se muestre:** encabezados y pies de página, temas, y propiedades de texto, párrafo y tabla que Scriptian no interpreta.
-- **No se conserva:** control de cambios, comentarios, notas al pie, campos (índices, fechas), ecuaciones, formas, gráficos, tablas anidadas, secciones múltiples y posición de imágenes flotantes. Al abrir un documento que los contiene, Scriptian avisa y ofrece trabajar en una copia.
-- **No se abre:** `.doc`, documentos con contraseña y OOXML estricto.
-- Los encabezados y pies de página tampoco aparecen al imprimir ni en el PDF.
+- **Preserved but not displayed:** headers and footers, themes, and text, paragraph and table properties that Scriptian doesn't interpret.
+- **Not preserved:** tracked changes, comments, footnotes, fields (tables of contents, dates), equations, shapes, charts, nested tables, multiple sections and floating image positions. When a document contains any of these, Scriptian warns on opening and offers to work on a copy.
+- **Not supported:** `.doc`, password-protected documents and strict OOXML.
+- Headers and footers are also missing from printed output and PDFs.

@@ -9,7 +9,7 @@ let package = Package(
         .library(name: "ScriptianKit", targets: ["ScriptianKit"]),
     ],
     targets: [
-        // Contenedor ZIP + OOXML: base común de Scriptian, Cellian y Deckian.
+        // ZIP + OOXML container: shared foundation for Scriptian, Cellian and Deckian.
         .target(name: "TianovaOOXML", linkerSettings: [.linkedLibrary("z")]),
         .target(name: "ScriptianKit", dependencies: ["TianovaOOXML"]),
         .testTarget(name: "ScriptianKitTests", dependencies: ["ScriptianKit", "TianovaOOXML"]),

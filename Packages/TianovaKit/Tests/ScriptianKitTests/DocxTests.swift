@@ -3,7 +3,7 @@ import TianovaOOXML
 import XCTest
 @testable import ScriptianKit
 
-/// Construye un .docx mínimo a partir del XML del cuerpo.
+/// Builds a minimal .docx from the body XML.
 func makeDocx(_ body: String, styles: String? = nil, extra: [(String, String)] = [], rels: [Relationship] = []) throws -> Data {
     var p = Templates.blankPackage()
     p.zip["word/document.xml"] = Data((xmlHeader + "<w:document xmlns:w=\"\(Templates.w)\" xmlns:r=\"\(Templates.r)\"><w:body>\(body)</w:body></w:document>").utf8)
@@ -30,15 +30,15 @@ func pngData(_ w: Int = 40, _ h: Int = 20) -> Data {
 final class DocxTests: XCTestCase {
     func testZipRoundTripAndCorruption() throws {
         var z = ZipArchive()
-        z["a.txt"] = Data(String(repeating: "hola ", count: 500).utf8)
-        z["carpeta/ñ.bin"] = Data([1, 2, 3])
-        z["vacío"] = Data()
+        z["a.txt"] = Data(String(repeating: "test ", count: 500).utf8)
+        z["folder/é.bin"] = Data([1, 2, 3])
+        z["empty"] = Data()
         let data = z.serialized()
         let back = try ZipArchive(data: data)
         XCTAssertEqual(back.names, z.names)
         for n in z.names { XCTAssertEqual(back[n], z[n]) }
         XCTAssertThrowsError(try ZipArchive(data: data.prefix(data.count / 2)))
-        XCTAssertThrowsError(try ZipArchive(data: Data("no soy un zip, de verdad que no".utf8))) { XCTAssertEqual($0 as? OOXMLError, .notAZip) }
+        XCTAssertThrowsError(try ZipArchive(data: Data("this is definitely not a zip file".utf8))) { XCTAssertEqual($0 as? OOXMLError, .notAZip) }
     }
 
     func testBlankDocumentRoundTrip() throws {
@@ -52,13 +52,13 @@ final class DocxTests: XCTestCase {
 
     func testFormattingIsStable() throws {
         let body = """
-        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Título</w:t></w:r></w:p>\
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>\
         <w:p><w:pPr><w:keepNext/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5000"/></w:tabs><w:spacing w:before="120" w:line="360" w:lineRule="exact"/><w:ind w:left="720" w:hanging="360"/></w:pPr>\
         <w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:i/><w:caps/><w:color w:val="FF0000"/><w:sz w:val="28"/><w:highlight w:val="yellow"/><w:u w:val="double"/><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">a &lt;b&gt; </w:t></w:r>\
         <w:r><w:tab/><w:t>x</w:t><w:br/><w:t>y</w:t><w:br w:type="page"/><w:t>z</w:t></w:r></w:p><w:p/>
         """
         let d = try DocxDocument(data: makeDocx(body))
-        XCTAssertEqual(d.content.string, "Título\na <b> \tx\u{2028}y\u{0C}z\n")
+        XCTAssertEqual(d.content.string, "Report\na <b> \tx\u{2028}y\u{0C}z\n")
         XCTAssertTrue(d.losses.isEmpty, "\(d.losses)")
         let r = RunProps(d.content.attributes(at: 7, effectiveRange: nil))
         XCTAssertEqual(r, RunProps(fontName: "Calibri", size: 14, bold: true, italic: true, strike: false, underline: "double",
@@ -67,8 +67,8 @@ final class DocxTests: XCTestCase {
         let xml = try bodyXML(saved)
         for s in ["<w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/>", "<w:keepNext", "w:leader=\"dot\"", "w:hanging=\"360\"",
                   "w:line=\"360\" w:lineRule=\"exact\"", "<w:caps", "w:ascii=\"Calibri\"", "a &lt;b&gt; "] { XCTAssertTrue(xml.contains(s), s) }
-        XCTAssertFalse(xml.contains("<w:sz w:val=\"36\""), "lo heredado del estilo no se repite")
-        // Guardar otra vez no cambia nada.
+        XCTAssertFalse(xml.contains("<w:sz w:val=\"36\""), "inherited style properties are not repeated")
+        // Saving again changes nothing.
         XCTAssertEqual(try bodyXML(DocxDocument(data: saved).resaved()), xml)
     }
 
@@ -80,9 +80,9 @@ final class DocxTests: XCTestCase {
         let d = try DocxDocument(data: makeDocx("<w:p><w:r><w:t>x</w:t></w:r></w:p>", styles: styles))
         XCTAssertEqual(d.styles.id(for: .heading1), "Ttulo1")
         XCTAssertEqual(d.styles.defaultParagraphID, "a")
-        // Un estilo que faltaba se añade al guardar, basado en el Normal del documento.
+        // A missing style is added on save, based on the document's Normal.
         let quote = d.styles.id(for: .quote)
-        let text = NSAttributedString(string: "cita", attributes: d.attributes(style: quote))
+        let text = NSAttributedString(string: "quote", attributes: d.attributes(style: quote))
         let pkg = try OOXMLPackage(data: d.data(content: text, trailing: [:]))
         let xml = String(decoding: pkg.zip["word/styles.xml"]!, as: UTF8.self)
         XCTAssertTrue(xml.contains("w:styleId=\"Quote\"") && xml.contains("<w:basedOn w:val=\"a\">"))
@@ -93,7 +93,7 @@ final class DocxTests: XCTestCase {
         let d = DocxDocument.blank()
         let num = d.numbering.newList(.number), bul = d.numbering.newList(.bullet)
         let s = NSMutableAttributedString()
-        for (t, n, l) in [("uno", num, 0), ("sub", num, 1), ("sub2", num, 1), ("dos", num, 0), ("punto", bul, 0)] {
+        for (t, n, l) in [("one", num, 0), ("sub", num, 1), ("sub2", num, 1), ("two", num, 0), ("dot", bul, 0)] {
             var a = d.attributes(style: "Normal")
             d.styles.paragraph("Normal", list: (n, l), numbering: d.numbering).merging(ParaProps(numID: n, level: l)).apply(to: &a)
             s.append(NSAttributedString(string: t + "\n", attributes: a))
@@ -103,7 +103,7 @@ final class DocxTests: XCTestCase {
         }
         XCTAssertEqual(markers(d, s), ["1.", "a.", "b.", "2.", "•"])
         let saved = try d.data(content: s, trailing: d.trailing)
-        XCTAssertFalse(try bodyXML(saved).contains("<w:ind"), "la sangría viene del nivel de la lista")
+        XCTAssertFalse(try bodyXML(saved).contains("<w:ind"), "the indent comes from the list level")
         let again = try DocxDocument(data: saved)
         XCTAssertEqual(markers(again, again.content), ["1.", "a.", "b.", "2.", "•"])
         XCTAssertEqual(again.content.string, s.string)
@@ -129,16 +129,16 @@ final class DocxTests: XCTestCase {
 
     func testImagesAndLinks() throws {
         let d = DocxDocument.blank()
-        let s = NSMutableAttributedString(string: "ver ", attributes: d.trailing)
+        let s = NSMutableAttributedString(string: "see ", attributes: d.trailing)
         var a = d.trailing
         a[.link] = URL(string: "https://example.com/?a=1&b=2")
-        s.append(NSAttributedString(string: "enlace", attributes: a))
+        s.append(NSAttributedString(string: "a link", attributes: a))
         a[.link] = nil
         a[.attachment] = ImageAttachment.make(pngData(), name: "x.png", size: NSSize(width: 80, height: 40))
         a[.scImageAlt] = "Logo \"T\""
         s.append(NSAttributedString(string: "\u{FFFC}", attributes: a))
         var data = try d.data(content: s, trailing: [:])
-        for _ in 0..<2 {   // volver a guardar no acumula copias
+        for _ in 0..<2 {   // saving again doesn't pile up copies
             let again = try DocxDocument(data: data)
             XCTAssertTrue(again.losses.isEmpty)
             XCTAssertEqual((again.content.attribute(.link, at: 5, effectiveRange: nil) as? URL)?.absoluteString, "https://example.com/?a=1&b=2")
@@ -151,13 +151,13 @@ final class DocxTests: XCTestCase {
     }
 
     func testUnsupportedContentIsReportedAndHeadersSurvive() throws {
-        let header = "<w:hdr xmlns:w=\"\(Templates.w)\"><w:p><w:r><w:t>Encabezado</w:t></w:r></w:p></w:hdr>"
+        let header = "<w:hdr xmlns:w=\"\(Templates.w)\"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>"
         let rel = Relationship(id: "rId9", type: OOXMLPackage.relationshipBase + "header", target: "header1.xml")
-        let body = "<w:p><w:ins w:id=\"1\"><w:r><w:t>nuevo</w:t></w:r></w:ins><w:del w:id=\"2\"><w:r><w:delText>viejo</w:delText></w:r></w:del><w:r><w:footnoteReference w:id=\"2\"/></w:r></w:p>"
+        let body = "<w:p><w:ins w:id=\"1\"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id=\"2\"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:footnoteReference w:id=\"2\"/></w:r></w:p>"
             + "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId9\"/><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:cols w:num=\"2\"/></w:sectPr>"
         let d = try DocxDocument(data: makeDocx(body, extra: [("word/header1.xml", header)], rels: [rel]))
-        XCTAssertEqual(d.content.string, "nuevo")
-        XCTAssertEqual(d.losses, ["control de cambios", "notas al pie o finales"])
+        XCTAssertEqual(d.content.string, "added")
+        XCTAssertEqual(d.losses, ["footnotes or endnotes", "tracked changes"])
         XCTAssertEqual(d.page.width, 612)
         d.page.width = 792; d.page.height = 612
         let saved = try d.resaved(), xml = try bodyXML(saved)
@@ -167,12 +167,12 @@ final class DocxTests: XCTestCase {
         XCTAssertEqual(try DocxDocument(data: saved).page, d.page)
     }
 
-    /// Lector independiente: el importador de Word de macOS.
+    /// Independent reader: macOS's Word importer.
     func testAppleImporterReadsOurFiles() throws {
         let d = DocxDocument.blank()
         var a = d.attributes(style: "Normal")
-        RunProps(fontName: "Arial", size: 18, bold: true).apply(to: &a)   // ese importador ignora styles.xml
-        let s = NSAttributedString(string: "Hola, ñandú", attributes: a)
+        RunProps(fontName: "Arial", size: 18, bold: true).apply(to: &a)   // that importer ignores styles.xml
+        let s = NSAttributedString(string: "Café, naïve", attributes: a)
         let read = try NSAttributedString(data: d.data(content: s, trailing: [:]), options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil)
         XCTAssertEqual(read.string.trimmingCharacters(in: .newlines), s.string)
         XCTAssertEqual((read.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 18)

@@ -8,9 +8,9 @@
 			isa = PBXProject;
 			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2620; };
 			buildConfigurationList = 5C0000000000000000000010;
-			developmentRegion = es;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = (es, Base);
+			knownRegions = (en, Base);
 			mainGroup = 5C0000000000000000000002;
 			packageReferences = (5C0000000000000000000020);
 			preferredProjectObjectVersion = 77;

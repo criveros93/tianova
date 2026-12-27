@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import UniformTypeIdentifiers
 
-/// Estado que muestran la barra de formato y la barra inferior.
+/// State shown by the formatting bar and the status bar.
 struct EditorStatus: Equatable {
     var run = RunProps.base, para = ParaProps.base
     var styleID = "", styleLabel = ""
@@ -11,7 +11,7 @@ struct EditorStatus: Equatable {
     var page = 1, pages = 1, words = 0
 }
 
-/// Une el documento con las vistas y contiene todas las órdenes de edición.
+/// Ties the document to its views and holds every editing command.
 @MainActor
 final class Editor: NSObject, ObservableObject {
     let document: DocxDocument
@@ -22,7 +22,7 @@ final class Editor: NSObject, ObservableObject {
     @Published private(set) var status = EditorStatus()
     var onChange: () -> Void = {}
 
-    /// Atributos del último párrafo del documento mientras está vacío.
+    /// Attributes of the document's last paragraph while it is empty.
     private var trailing: Attributes?
     private var markers: [Int: String]?
     private var wordCount: DispatchWorkItem?
@@ -52,7 +52,7 @@ final class Editor: NSObject, ObservableObject {
 
     func data() throws -> Data { try document.data(content: storage, trailing: trailing ?? fallbackTrailing) }
 
-    // MARK: Páginas
+    // MARK: Pages
 
     private func addPage() {
         let i = pageViews.count
@@ -65,7 +65,7 @@ final class Editor: NSObject, ObservableObject {
         v.isVerticallyResizable = false
         v.textContainerInset = .zero
         v.drawsBackground = false
-        // El papel es blanco también en modo oscuro.
+        // The paper stays white in dark mode too.
         v.appearance = NSAppearance(named: .aqua)
         if i == 0 {
             v.isRichText = true
@@ -103,7 +103,7 @@ final class Editor: NSObject, ObservableObject {
         let old = document.page
         guard p != old else { return }
         undoManager.registerUndo(withTarget: self) { e in MainActor.assumeIsolated { e.setPage(old) } }
-        undoManager.setActionName("Configurar página")
+        undoManager.setActionName("Page Setup")
         document.page = p
         pagesView.page = p
         for (i, v) in pageViews.enumerated() {
@@ -129,7 +129,7 @@ final class Editor: NSObject, ObservableObject {
         return PDFExport.data(pagesView)
     }
 
-    // MARK: Lectura del formato
+    // MARK: Reading the formatting
 
     private var fallbackTrailing: Attributes {
         guard storage.length > 0 else { return document.trailing }
@@ -145,7 +145,7 @@ final class Editor: NSObject, ObservableObject {
 
     private func paragraphRange(at location: Int) -> NSRange { ns.paragraphRange(for: NSRange(location: location, length: 0)) }
 
-    /// Texto del párrafo sin el salto final.
+    /// Paragraph text without the trailing line break.
     private func contents(of p: NSRange) -> NSRange {
         var end = 0
         ns.getParagraphStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: p.location, length: 0))
@@ -180,7 +180,7 @@ final class Editor: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: job)
     }
 
-    // MARK: Cambios con deshacer
+    // MARK: Undoable changes
 
     @discardableResult
     private func edit(_ range: NSRange, _ name: String, replacement: NSAttributedString? = nil, _ change: () -> Void = {}) -> Bool {
@@ -218,7 +218,7 @@ final class Editor: NSObject, ObservableObject {
 
     private var caretInTrailingParagraph: Bool { selection.location == storage.length && storage.isLastParagraphEmpty }
 
-    /// Aplica `f` a todos los párrafos de la selección, incluido el último si está vacío.
+    /// Applies `f` to every paragraph in the selection, including the last one if it is empty.
     func formatParagraphs(_ name: String, _ f: (inout Attributes) -> Void) {
         let r = ns.paragraphRange(for: selection), sel = selection
         var typing = text.typingAttributes
@@ -257,18 +257,18 @@ final class Editor: NSObject, ObservableObject {
     }
     func toggleUnderline() {
         let on = RunProps(currentAttributes).underline == "none"
-        formatRuns("Subrayado") { $0.underline = on ? "single" : "none" }
+        formatRuns("Underline") { $0.underline = on ? "single" : "none" }
     }
     func toggleVertical(_ v: String) {
         let on = RunProps(currentAttributes).vertAlign != v
-        formatRuns(v == "superscript" ? "Superíndice" : "Subíndice") { $0.vertAlign = on ? v : "baseline" }
+        formatRuns(v == "superscript" ? "Superscript" : "Subscript") { $0.vertAlign = on ? v : "baseline" }
     }
 
-    // MARK: Estilos
+    // MARK: Styles
 
-    /// Cambia el estilo y conserva el formato manual que difería del anterior.
+    /// Changes the style and keeps manual formatting that differed from the previous one.
     func applyStyle(_ id: String) {
-        formatParagraphs("Estilo") { a in self.restyle(&a, to: id) }
+        formatParagraphs("Style") { a in self.restyle(&a, to: id) }
     }
 
     private func restyle(_ a: inout Attributes, to id: String) {
@@ -287,23 +287,23 @@ final class Editor: NSObject, ObservableObject {
             a[.scRunExtras] = nil
             self.document.styles.run(self.document.styleID(a)).apply(to: &a)
         }
-        if r.length > 0 { edit(r, "Borrar formato") { transform(r, change) } }
+        if r.length > 0 { edit(r, "Clear Formatting") { transform(r, change) } }
         var t = text.typingAttributes
         change(&t)
         text.typingAttributes = t
         refresh()
     }
 
-    // MARK: Listas
+    // MARK: Lists
 
     func toggleList(_ kind: ListKind) {
-        if status.list == kind { return setParagraph("Quitar lista") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
-        // Continúa la lista del párrafo anterior si es del mismo tipo.
+        if status.list == kind { return setParagraph("Remove List") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
+        // Continue the previous paragraph's list if it is of the same kind.
         let start = ns.paragraphRange(for: selection).location
         var num: Int?
         if start > 0, let l = storage.attribute(.scList, at: start - 1, effectiveRange: nil) as? ListRef,
            document.numbering.kind(l.numID, l.level) == kind { num = l.numID }
-        setList(num ?? document.numbering.newList(kind), "Lista")
+        setList(num ?? document.numbering.newList(kind), "List")
     }
 
     private func setList(_ num: Int, _ name: String) {
@@ -317,7 +317,7 @@ final class Editor: NSObject, ObservableObject {
     }
 
     func indent(_ delta: Int) {
-        setParagraph(delta > 0 ? "Aumentar sangría" : "Reducir sangría") { p in
+        setParagraph(delta > 0 ? "Increase Indent" : "Decrease Indent") { p in
             if p.numID! > 0 {
                 let level = min(8, max(0, p.level! + delta))
                 if self.document.numbering.level(p.numID!, level) != nil { self.place(&p, p.numID!, level) }
@@ -357,14 +357,14 @@ final class Editor: NSObject, ObservableObject {
         }
     }
 
-    // MARK: Teclado
+    // MARK: Keyboard
 
-    /// Intro. Devuelve false para el comportamiento normal de NSTextView.
+    /// Return key. Returns false to get NSTextView's default behavior.
     func handleNewline() -> Bool {
         let a = currentAttributes, p = paragraphRange(at: selection.location), body = contents(of: p)
         if selection.length == 0, body.length == 0, let l = a[.scList] as? ListRef {
-            // Intro en un elemento vacío: sube de nivel o termina la lista.
-            if l.level > 0 { indent(-1) } else { setParagraph("Quitar lista") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
+            // Return on an empty item: move up a level or end the list.
+            if l.level > 0 { indent(-1) } else { setParagraph("Remove List") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
             return true
         }
         let id = document.styleID(a), next = document.styles.next(after: id)
@@ -374,7 +374,7 @@ final class Editor: NSObject, ObservableObject {
         text.superInsertNewline()
         if caretInTrailingParagraph { captureTrailing() }
         if atEnd, next != id {
-            formatParagraphs("Escribir") { a in
+            formatParagraphs("Typing") { a in
                 a[.scCharacterStyle] = nil
                 a[.scRunExtras] = nil
                 RunProps().apply(to: &a)
@@ -393,15 +393,15 @@ final class Editor: NSObject, ObservableObject {
         trailing = t
     }
 
-    /// Protege los límites de las celdas y quita la viñeta con Retroceso.
+    /// Protects cell boundaries and removes the list marker on Backspace.
     func handleDelete(forward: Bool) -> Bool {
         guard selection.length == 0 else { return false }
         let at = selection.location
         if !forward, at == paragraphRange(at: at).location, currentAttributes[.scList] != nil {
-            setParagraph("Quitar lista") { $0.numID = 0; $0.firstLine = 0 }
+            setParagraph("Remove List") { $0.numID = 0; $0.firstLine = 0 }
             return true
         }
-        // Frontera que se borraría: el salto de párrafo entre dos bloques distintos.
+        // Boundary about to be deleted: the paragraph break between two different blocks.
         let boundary = forward ? at : at - 1
         guard boundary >= 0, boundary < storage.length, contents(of: paragraphRange(at: boundary)).upperBound == boundary else { return false }
         let here = storage.attributes(at: boundary, effectiveRange: nil).cell
@@ -421,7 +421,7 @@ final class Editor: NSObject, ObservableObject {
         return false
     }
 
-    // MARK: Insertar
+    // MARK: Insert
 
     private func insertText(_ s: NSAttributedString, _ name: String) {
         let r = selection
@@ -432,7 +432,7 @@ final class Editor: NSObject, ObservableObject {
         guard currentAttributes.cell == nil else { return NSSound.beep() }
         var a = text.typingAttributes
         a[.link] = nil
-        insertText(NSAttributedString(string: "\u{0C}", attributes: a), "Insertar salto de página")
+        insertText(NSAttributedString(string: "\u{0C}", attributes: a), "Insert Page Break")
     }
 
     @discardableResult
@@ -443,7 +443,7 @@ final class Editor: NSObject, ObservableObject {
         var a = text.typingAttributes
         a[.attachment] = t
         a[.link] = nil
-        insertText(NSAttributedString(string: "\u{FFFC}", attributes: a), "Insertar imagen")
+        insertText(NSAttributedString(string: "\u{FFFC}", attributes: a), "Insert Image")
         return true
     }
 
@@ -454,7 +454,7 @@ final class Editor: NSObject, ObservableObject {
         return s
     }
 
-    /// Prepara las imágenes pegadas o arrastradas, que llegan sin tamaño.
+    /// Prepares pasted or dragged images, which arrive without a size.
     private func fitImages(_ range: NSRange) {
         let max = NSSize(width: document.page.content.width, height: document.page.content.height - 24)
         storage.enumerateAttribute(.attachment, in: range) { v, r, _ in
@@ -483,7 +483,7 @@ final class Editor: NSObject, ObservableObject {
         }
         guard let address, !address.isEmpty else {
             guard r.length > 0 else { return }
-            edit(r, "Quitar vínculo") {
+            edit(r, "Remove Link") {
                 transform(r) { a in
                     a[.link] = nil
                     var p = RunProps(a)
@@ -503,15 +503,15 @@ final class Editor: NSObject, ObservableObject {
             p.color = Templates.accent; p.underline = "single"
             p.apply(to: &a)
         }
-        if r.length > 0 { edit(r, "Insertar vínculo") { transform(r, look) } } else {
+        if r.length > 0 { edit(r, "Insert Link") { transform(r, look) } } else {
             var a = text.typingAttributes
             look(&a)
-            insertText(NSAttributedString(string: address, attributes: a), "Insertar vínculo")
+            insertText(NSAttributedString(string: address, attributes: a), "Insert Link")
         }
         refresh()
     }
 
-    // MARK: Portapapeles
+    // MARK: Pasteboard
 
     func fragment(_ range: NSRange) -> Data? {
         let s = storage.attributedSubstring(from: range)
@@ -529,7 +529,7 @@ final class Editor: NSObject, ObservableObject {
         s.enumerateAttributes(in: NSRange(location: 0, length: s.length)) { a, r, _ in
             var a = a
             if multi {
-                // Estilos y listas se traducen a los de este documento.
+                // Map styles and lists to this document's own.
                 let old = other.styles.styles[other.styleID(a)]
                 a[.scParagraphStyle] = old.flatMap { document.styles.id(named: $0.name) } ?? document.styles.defaultParagraphID
                 if let l = a[.scList] as? ListRef {
@@ -542,22 +542,22 @@ final class Editor: NSObject, ObservableObject {
             if let c = a[.scCharacterStyle] as? String, document.styles.styles[c] == nil { a[.scCharacterStyle] = nil }
             s.setAttributes(a, range: r)
         }
-        // Una tabla necesita empezar en su propio párrafo.
+        // A table must start in its own paragraph.
         if s.length > 0, s.attributes(at: 0, effectiveRange: nil).cell != nil, target.cell == nil,
            selection.location != paragraphRange(at: selection.location).location {
             s.insert(NSAttributedString(string: "\n", attributes: target), at: 0)
         }
-        insertText(s, "Pegar")
+        insertText(s, "Paste")
         return true
     }
 
-    /// Integra texto pegado desde otra aplicación en la celda actual.
+    /// Fits text pasted from another application into the current cell.
     func adopt(_ range: NSRange, target: Attributes) {
         guard range.length > 0, NSMaxRange(range) <= storage.length, let cell = target.cell else { return }
         transform(range) { $0.setBlocks([cell]) }
     }
 
-    // MARK: Tablas
+    // MARK: Tables
 
     private struct TableInfo {
         var range: NSRange
@@ -587,7 +587,7 @@ final class Editor: NSObject, ObservableObject {
         return info
     }
 
-    /// Las operaciones de filas y columnas exigen una tabla sin celdas combinadas.
+    /// Row and column operations require a table without merged cells.
     var canEditTableStructure: Bool { tableInfo()?.isRegular ?? false }
 
     func insertTable(rows: Int, columns: Int) {
@@ -602,12 +602,12 @@ final class Editor: NSObject, ObservableObject {
         var at = p.location
         if body.length > 0 {
             at = NSMaxRange(p)
-            if NSMaxRange(body) == at {   // último párrafo, sin salto final
+            if NSMaxRange(body) == at {   // last paragraph, no trailing line break
                 s.insert(NSAttributedString(string: "\n", attributes: storage.attributes(at: at - 1, effectiveRange: nil)), at: 0)
             }
         }
         let lead = s.length - rows * columns
-        if edit(NSRange(location: at, length: 0), "Insertar tabla", replacement: s) {
+        if edit(NSRange(location: at, length: 0), "Insert Table", replacement: s) {
             text.setSelectedRange(NSRange(location: at + lead, length: 0))
         }
     }
@@ -633,7 +633,7 @@ final class Editor: NSObject, ObservableObject {
         guard let info = tableInfo(), let current = currentAttributes.cell else { return NSSound.beep() }
         let R = info.rows, C = info.columns, r0 = current.startingRow, c0 = current.startingColumn
         if op == .deleteTable || (op == .deleteRow && R == 1) || (op == .deleteColumn && C == 1) {
-            if edit(info.range, "Eliminar tabla", replacement: NSAttributedString()) { text.setSelectedRange(NSRange(location: info.range.location, length: 0)) }
+            if edit(info.range, "Delete Table", replacement: NSAttributedString()) { text.setSelectedRange(NSRange(location: info.range.location, length: 0)) }
             return refresh()
         }
         guard info.isRegular else { return NSSound.beep() }
@@ -641,10 +641,10 @@ final class Editor: NSObject, ObservableObject {
         var rowMap = Array(0..<R), columnMap = Array(0..<C), fresh: (row: Int?, column: Int?) = (nil, nil)
         var name = ""
         switch op {
-        case .addRow: rowMap.insert(r0, at: r0 + 1); fresh.row = r0 + 1; name = "Insertar fila"
-        case .addColumn: columnMap.insert(c0, at: c0 + 1); fresh.column = c0 + 1; name = "Insertar columna"
-        case .deleteRow: rowMap.remove(at: r0); name = "Eliminar fila"
-        case .deleteColumn: columnMap.remove(at: c0); name = "Eliminar columna"
+        case .addRow: rowMap.insert(r0, at: r0 + 1); fresh.row = r0 + 1; name = "Insert Row"
+        case .addColumn: columnMap.insert(c0, at: c0 + 1); fresh.column = c0 + 1; name = "Insert Column"
+        case .deleteRow: rowMap.remove(at: r0); name = "Delete Row"
+        case .deleteColumn: columnMap.remove(at: c0); name = "Delete Column"
         case .deleteTable: return
         }
         let oldWidths = (info.table as? DocxTable)?.columnWidths ?? []
@@ -687,14 +687,14 @@ final class Editor: NSObject, ObservableObject {
     }
 }
 
-// MARK: - Delegados
+// MARK: - Delegates
 
 extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTextStorageDelegate, NSTextViewDelegate {
     func layoutManager(_ l: NSLayoutManager, didCompleteLayoutFor container: NSTextContainer?, atEnd: Bool) {
         if let container, atEnd {
             if let i = l.textContainers.firstIndex(of: container) { removePages(after: i) }
         } else if container == nil || container === l.textContainers.last {
-            // Dos páginas seguidas sin contenido indican algo que no cabe en ninguna: no seguir añadiendo.
+            // Two consecutive empty pages mean something fits on no page: stop adding more.
             let empty = l.textContainers.suffix(2).filter { l.glyphRange(forBoundingRectWithoutAdditionalLayout: NSRect(origin: .zero, size: $0.size), in: $0).length == 0 }
             if pageViews.count > 2, empty.count == 2 { return }
             addPage()
@@ -727,7 +727,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
 
     func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
 
-    /// Atributos para escribir junto a un vínculo o una imagen sin prolongarlos.
+    /// Attributes for typing next to a link or image without extending it.
     private func plain(_ a: Attributes) -> Attributes {
         var a = a
         a[.link] = nil; a[.attachment] = nil; a[.scImageAlt] = nil; a[.scCharacterStyle] = nil
@@ -746,7 +746,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
         if after != before { text.typingAttributes = plain(text.typingAttributes) }
     }
 
-    /// Un documento ajeno no debe poder abrir archivos locales ni otras aplicaciones.
+    /// An untrusted document must not be able to open local files or other applications.
     func textView(_ v: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url = link as? URL ?? (link as? String).flatMap(URL.init(string:))
         if let url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) } else { NSSound.beep() }

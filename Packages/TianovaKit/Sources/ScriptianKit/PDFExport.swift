@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 
 enum PDFExport {
-    /// Un PDF vectorial con una hoja por página.
+    /// A vector PDF with one sheet per page.
     static func data(_ view: PagesView) -> Data {
         let pdf = PDFDocument()
         for i in 0..<view.pageCount {

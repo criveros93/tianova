@@ -1,7 +1,7 @@
 import AppKit
 import TianovaOOXML
 
-/// Tabla con las propiedades originales de Word, para devolverlas intactas al guardar.
+/// Table that keeps Word's original properties, so they are written back untouched.
 final class DocxTable: NSTextTable {
     var rawProperties: String?
     var columnWidths: [CGFloat] = []
@@ -71,7 +71,7 @@ extension Dictionary where Key == NSAttributedString.Key, Value == Any {
 extension NSAttributedString {
     var isLastParagraphEmpty: Bool { length == 0 || (string as NSString).paragraphRange(for: NSRange(location: length, length: 0)).length == 0 }
 
-    /// Copia en la que todos los párrafos pertenecen a `blocks`.
+    /// Copy in which every paragraph belongs to `blocks`.
     func settingBlocks(_ blocks: [NSTextBlock]) -> NSAttributedString {
         let m = NSMutableAttributedString(attributedString: self)
         m.enumerateAttributes(in: NSRange(location: 0, length: m.length)) { a, r, _ in

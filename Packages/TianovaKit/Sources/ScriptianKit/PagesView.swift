@@ -1,6 +1,6 @@
 import AppKit
 
-/// Lienzo vertical con las hojas del documento.
+/// Vertical canvas holding the document's sheets.
 final class PagesView: NSView {
     static let gap: CGFloat = 24
     var page = PageSetup() { didSet { resize() } }
@@ -23,7 +23,7 @@ final class PagesView: NSView {
     }
 
     override func draw(_ dirty: NSRect) {
-        // Al imprimir o exportar no se dibuja la hoja, solo su contenido.
+        // When printing or exporting, draw only the content, not the sheet.
         guard NSGraphicsContext.currentContextDrawingToScreen() else { return }
         for i in 0..<pageCount where pageRect(i).insetBy(dx: -12, dy: -12).intersects(dirty) {
             NSGraphicsContext.saveGraphicsState()
@@ -38,7 +38,7 @@ final class PagesView: NSView {
         }
     }
 
-    // MARK: Impresión: una hoja del documento por hoja de papel
+    // MARK: Printing: one document sheet per sheet of paper
 
     override func knowsPageRange(_ range: NSRangePointer) -> Bool {
         range.pointee = NSRange(location: 1, length: pageCount)
@@ -47,7 +47,7 @@ final class PagesView: NSView {
     override func rectForPage(_ page: Int) -> NSRect { pageRect(page - 1) }
 }
 
-/// Centra el documento cuando la ventana es más ancha que la hoja.
+/// Centers the document when the window is wider than the sheet.
 final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
         var r = super.constrainBoundsRect(proposed)
@@ -56,7 +56,7 @@ final class CenteringClipView: NSClipView {
     }
 }
 
-/// Área de texto de una página. Todas comparten el mismo NSLayoutManager.
+/// Text area of one page. All of them share the same NSLayoutManager.
 final class PageTextView: NSTextView {
     weak var editor: Editor?
     static let fragmentType = NSPasteboard.PasteboardType("org.tianova.scriptian.fragment")
@@ -84,7 +84,7 @@ final class PageTextView: NSTextView {
         if editor?.handleTab(back: true) != true { super.insertBacktab(sender) }
     }
 
-    // MARK: Portapapeles: además de RTF y texto, un fragmento .docx que conserva estilos y listas
+    // MARK: Pasteboard: besides RTF and text, a .docx fragment that keeps styles and lists
 
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.fragmentType] + super.writablePasteboardTypes }
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.fragmentType] + super.readablePasteboardTypes }
