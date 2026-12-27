@@ -99,7 +99,7 @@ final class HeaderFooterTests: XCTestCase {
     func testSheetModel() throws {
         let d = try DocxDocument(data: wordDocument(extraFooter: "<w:p><w:r><w:pict/></w:r></w:p>"))
         let m = HeaderFooterModel(document: d, slot: all)
-        XCTAssertEqual(m.losses, ["shapes, charts or objects"])
+        XCTAssertEqual(m.losses, [], "shapes are kept")
         XCTAssertNil(m.result, "opening the sheet changes nothing")
         m.differentFirstPage = true
         XCTAssertEqual(m.slot.pages, .first)

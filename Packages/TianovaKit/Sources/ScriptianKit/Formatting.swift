@@ -15,7 +15,7 @@ extension NSAttributedString.Key {
     static let scTab = Self("ScriptianTab")                         // String: XML of a tab relative to the margins
     static let scImageAlt = Self("ScriptianImageAlt")               // String
 
-    static let paragraphLevel: [NSAttributedString.Key] = [.paragraphStyle, .scParagraphStyle, .scList, .scParagraphExtras, .scParagraphSource]
+    static let paragraphLevel: [NSAttributedString.Key] = [.paragraphStyle, .scParagraphStyle, .scList, .scParagraphExtras, .scParagraphSource, .scBorders, .scShading]
 }
 
 typealias Attributes = [NSAttributedString.Key: Any]
@@ -216,7 +216,7 @@ extension Source where Props == RunProps {
 }
 extension Source where Props == ParaProps {
     static let groups: [(PartialKeyPath<ParaProps>, [String])] = [
-        (\.alignment, ["jc"]), (\.tabs, ["tabs"]),
+        (\.alignment, ["jc"]), (\.tabs, ["tabs"]), (\.borders, ["pBdr"]), (\.shading, ["shd"]),
         (\.left, ["ind"]), (\.right, ["ind"]), (\.firstLine, ["ind"]),
         (\.before, ["spacing"]), (\.after, ["spacing"]), (\.line, ["spacing"]), (\.lineRule, ["spacing"]),
     ]
@@ -237,15 +237,18 @@ struct ParaProps: Hashable {
     var lineRule: String?    // auto, atLeast, exact
     var tabs: [TabStop]?
     var numID, level: Int?
+    var borders: Borders?
+    var shading: String?     // hex or "none"
 
     static let base = ParaProps(alignment: "left", left: 0, right: 0, firstLine: 0, before: 0, after: 0,
-                                line: 1, lineRule: "auto", tabs: [], numID: 0, level: 0)
+                                line: 1, lineRule: "auto", tabs: [], numID: 0, level: 0, borders: Borders(), shading: "none")
 
     func merging(_ o: ParaProps) -> ParaProps {
         var r = ParaProps(alignment: o.alignment ?? alignment, left: o.left ?? left, right: o.right ?? right,
                           firstLine: o.firstLine ?? firstLine, before: o.before ?? before, after: o.after ?? after,
                           line: o.line ?? line, lineRule: o.lineRule ?? lineRule, tabs: tabs,
-                          numID: o.numID ?? numID, level: o.level ?? level)
+                          numID: o.numID ?? numID, level: o.level ?? level,
+                          borders: o.borders ?? borders, shading: o.shading ?? shading)
         if let extra = o.tabs {
             let kept = (tabs ?? []).filter { t in !extra.contains { abs($0.position - t.position) < 0.1 } }
             r.tabs = (kept + extra.filter { $0.kind != "clear" }).sorted { $0.position < $1.position }
@@ -255,10 +258,11 @@ struct ParaProps: Hashable {
 
     init(alignment: String? = nil, left: CGFloat? = nil, right: CGFloat? = nil, firstLine: CGFloat? = nil,
          before: CGFloat? = nil, after: CGFloat? = nil, line: CGFloat? = nil, lineRule: String? = nil,
-         tabs: [TabStop]? = nil, numID: Int? = nil, level: Int? = nil) {
+         tabs: [TabStop]? = nil, numID: Int? = nil, level: Int? = nil, borders: Borders? = nil, shading: String? = nil) {
         self.alignment = alignment; self.left = left; self.right = right; self.firstLine = firstLine
         self.before = before; self.after = after; self.line = line; self.lineRule = lineRule
         self.tabs = tabs; self.numID = numID; self.level = level
+        self.borders = borders; self.shading = shading
     }
 
     init(xml e: XMLElement?) {
@@ -283,6 +287,8 @@ struct ParaProps: Hashable {
                 twips(x.attr("pos")).map { TabStop(position: $0, kind: x.attr("val") ?? "left", leader: x.attr("leader")) }
             }
         }
+        borders = e.first("pBdr").map(Borders.init(xml:))
+        shading = e.first("shd")?.attr("fill").map { $0.lowercased() == "auto" ? "none" : $0.uppercased() }
         numID = e.first("numPr")?.first("numId")?.attr("val").flatMap(Int.init)
         level = e.first("numPr")?.first("ilvl")?.attr("val").flatMap(Int.init)
     }
@@ -306,7 +312,8 @@ struct ParaProps: Hashable {
                     : [.center: "center", .right: "right"][$0.alignment] ?? "left"
                 return TabStop(position: $0.location, kind: kind, leader: $0.options[Self.leaderKey] as? String)
             },
-            numID: list?.numID ?? 0, level: list?.level ?? 0)
+            numID: list?.numID ?? 0, level: list?.level ?? 0,
+            borders: a[.scBorders] as? Borders ?? Borders(), shading: a[.scShading] as? String ?? "none")
     }
 
     func apply(to a: inout Attributes) {
@@ -342,6 +349,8 @@ struct ParaProps: Hashable {
             s.firstLineHeadIndent = p.left! + p.firstLine!
         }
         a[.paragraphStyle] = s
+        a[.scBorders] = p.borders!.isEmpty ? nil : p.borders
+        a[.scShading] = p.shading == "none" ? nil : p.shading
     }
 
     /// XML for the differences from `b`. Both must be complete.
@@ -373,11 +382,13 @@ struct ParaProps: Hashable {
             ind += firstLine! < 0 ? " w:hanging=\"\(twips(-firstLine!))\"" : " w:firstLine=\"\(twips(firstLine!))\""
         }
         if !ind.isEmpty { x.append("<w:ind\(ind)/>") }
+        if borders != b.borders { x.append(borders!.xml) }
+        if shading != b.shading { x.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"\(shading == "none" ? "auto" : shading!)\"/>") }
         if alignment != b.alignment { x.append("<w:jc w:val=\"\(alignment!)\"/>") }
         return x
     }
 
-    static let known: Set<String> = ["pStyle", "numPr", "tabs", "spacing", "ind", "jc", "rPr", "sectPr", "pageBreakBefore"]
+    static let known: Set<String> = ["pStyle", "numPr", "tabs", "spacing", "ind", "jc", "rPr", "sectPr", "pageBreakBefore", "pBdr", "shd"]
 }
 
 /// Order required by the WordprocessingML schema; Word rejects files that don't follow it.

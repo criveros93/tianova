@@ -84,6 +84,7 @@ public enum ScriptianApp {
             menu("View", [
                 item("Zoom In", #selector(W.zoomIn(_:)), "+"), item("Zoom Out", #selector(W.zoomOut(_:)), "-"),
                 item("Actual Size", #selector(W.zoomActual(_:)), "0"), line(),
+                item("Show Navigator", #selector(W.toggleNavigator(_:)), "n", [.command, .option]),
                 item("Show Review Panel", #selector(W.toggleReview(_:))), line(),
                 item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
             ]),
@@ -100,6 +101,8 @@ public enum ScriptianApp {
                 ]), line(),
                 item("Table of Contents", #selector(W.insertContents(_:))),
                 item("Update Table of Contents", #selector(W.updateContents(_:)), "u", [.command, .option]), line(),
+                item("Horizontal Line", #selector(W.insertLine(_:))),
+                item("Emoji & Symbols", #selector(NSApplication.orderFrontCharacterPalette(_:)), " ", [.command, .control]), line(),
                 item("Page Break", #selector(W.insertPageBreak(_:)), "\r"),
             ]),
             menu("Format", [
@@ -115,6 +118,11 @@ public enum ScriptianApp {
                     item("Left", #selector(W.setAlignment(_:)), "{", tag: 0), item("Center", #selector(W.setAlignment(_:)), "|", tag: 1),
                     item("Right", #selector(W.setAlignment(_:)), "}", tag: 2), item("Justified", #selector(W.setAlignment(_:)), "j", [.command, .option], tag: 3),
                 ]),
+                menu("Borders", [
+                    item("Bottom Border", #selector(W.setBorders(_:)), tag: 0), item("Top Border", #selector(W.setBorders(_:)), tag: 1),
+                    item("Box", #selector(W.setBorders(_:)), tag: 2), item("No Border", #selector(W.setBorders(_:)), tag: 3),
+                ]),
+                item("Image Size…", #selector(W.resizeImage(_:))), line(),
                 item("Bullets", #selector(W.toggleBullets(_:)), "8", [.command, .shift]),
                 item("Numbering", #selector(W.toggleNumbers(_:)), "7", [.command, .shift]),
                 item("Increase Indent", #selector(W.increaseIndent(_:)), "]"), item("Decrease Indent", #selector(W.decreaseIndent(_:)), "["),

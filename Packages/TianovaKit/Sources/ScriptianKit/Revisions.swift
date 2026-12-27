@@ -62,7 +62,7 @@ extension Editor {
         for (r, s) in zip(ranges, strings).sorted(by: { $0.0.location > $1.0.location }) {
             // Find and Replace works far from the insertion point: the new text looks like what it replaces.
             var look = r.length > 0 ? storage.attributes(at: r.location, effectiveRange: nil) : text.typingAttributes
-            for k in [NSAttributedString.Key.attachment, .scField, .scImageAlt, .scSection] { look[k] = nil }
+            for k in [NSAttributedString.Key.attachment, .scField, .scImageAlt, .scSection, .scSymbol, .scTab] { look[k] = nil }
             let end = r.length > 0 ? trackedDelete(r) : r.location
             text.setSelectedRange(NSRange(location: s.isEmpty && !deletesForward ? r.location : end, length: 0))
             if !s.isEmpty { insertText(NSAttributedString(string: s, attributes: look), "Typing") }

@@ -98,7 +98,7 @@ extension Editor {
         refresh()
     }
 
-    private func headings(_ level: (String) -> Int?) -> [(range: NSRange, level: Int)] {
+    func headings(_ level: (String) -> Int?) -> [(range: NSRange, level: Int)] {
         let ns = storage.string as NSString, tables = contentsFields().map(\.range)
         var out: [(NSRange, Int)] = []
         storage.enumerateAttribute(.scParagraphStyle, in: NSRange(location: 0, length: ns.length)) { v, r, _ in
@@ -115,7 +115,7 @@ extension Editor {
     }
 
     /// Heading text as it goes in the table: no marks, objects, breaks or deleted text.
-    private func plainText(_ range: NSRange) -> String {
+    func plainText(_ range: NSRange) -> String {
         var s = ""
         storage.enumerateAttribute(.scRevision, in: range) { v, r, _ in
             if (v as? Revision)?.deleted == nil { s += storage.quote(r) }
@@ -192,36 +192,6 @@ extension Editor {
             add("\n", a)
         }
         return out
-    }
-
-    // MARK: Drawing
-
-    /// Fills tabs with the dots or dashes their tab stop asks for.
-    func drawLeaders(in view: PageTextView, dirty: NSRect) {
-        guard let c = view.textContainer else { return }
-        let ns = storage.string as NSString
-        let page = layout.characterRange(forGlyphRange: layout.glyphRange(for: c), actualGlyphRange: nil)
-        var rest = page
-        while rest.length > 0, case let tab = ns.range(of: "\t", range: rest), tab.length > 0 {
-            rest = NSRange(location: NSMaxRange(tab), length: NSMaxRange(page) - NSMaxRange(tab))
-            let a = storage.attributes(at: tab.location, effectiveRange: nil)
-            guard let stops = (a[.paragraphStyle] as? NSParagraphStyle)?.tabStops, stops.contains(where: { $0.options[ParaProps.leaderKey] != nil }) else { continue }
-            let g = layout.glyphIndexForCharacter(at: tab.location)
-            var glyphs = NSRange()
-            let line = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: &glyphs)
-            guard line.intersects(dirty) else { continue }
-            let from = layout.location(forGlyphAt: g).x, to = layout.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: c).maxX - line.minX
-            guard let leader = stops.first(where: { $0.location > from + 0.5 })?.options[ParaProps.leaderKey] as? String,
-                  let sign = ["dot": ".", "hyphen": "-", "underscore": "_", "heavy": "_", "middleDot": "·"][leader] else { continue }
-            var look: Attributes = [.font: a[.font] ?? NSFont.systemFont(ofSize: 11)]
-            look[.foregroundColor] = a[.foregroundColor]
-            let width = (sign as NSString).size(withAttributes: look).width, font = look[.font] as! NSFont
-            // Measured from the edge of the page, so the dots of consecutive lines are aligned.
-            let first = ceil((from + 2) / width), count = Int(floor((to - 2) / width) - first)
-            guard width > 0, count > 0 else { continue }
-            let y = line.minY + layout.location(forGlyphAt: g).y - font.ascender
-            (String(repeating: sign, count: count) as NSString).draw(at: NSPoint(x: line.minX + first * width, y: y), withAttributes: look)
-        }
     }
 }
 

@@ -20,6 +20,8 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     private var observer: NSObjectProtocol?
     private var panelWidth = NSLayoutConstraint()
     private weak var reviewPanel: NSView?
+    private var navigatorWidth = NSLayoutConstraint()
+    private weak var navigatorPanel: NSView?
 
     init(editor: Editor) {
         self.editor = editor
@@ -52,10 +54,16 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         panel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(panel)
         panelWidth = panel.widthAnchor.constraint(equalToConstant: 0)
+        let navigator = NSHostingView(rootView: NavigatorPanel(editor: editor))
+        navigator.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(navigator)
+        navigatorWidth = navigator.widthAnchor.constraint(equalToConstant: 0)
+        navigator.isHidden = true
+        navigatorPanel = navigator
         for v in [bar, scroll, status] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
-            v.leadingAnchor.constraint(equalTo: root.leadingAnchor).isActive = true
+            v.leadingAnchor.constraint(equalTo: v === scroll ? navigator.trailingAnchor : root.leadingAnchor).isActive = true
             v.trailingAnchor.constraint(equalTo: v === scroll ? panel.leadingAnchor : root.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -63,6 +71,8 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
             scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor),
             panel.topAnchor.constraint(equalTo: bar.bottomAnchor), panel.bottomAnchor.constraint(equalTo: status.topAnchor),
             panel.trailingAnchor.constraint(equalTo: root.trailingAnchor), panelWidth,
+            navigator.topAnchor.constraint(equalTo: bar.bottomAnchor), navigator.bottomAnchor.constraint(equalTo: status.topAnchor),
+            navigator.leadingAnchor.constraint(equalTo: root.leadingAnchor), navigatorWidth,
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 26),
         ])
         w.contentView = root
@@ -71,6 +81,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         w.initialFirstResponder = editor.text
         w.center()
         editor.onOpenFootnote = { [weak self] in self?.editFootnote($0) }
+        editor.onResizeImage = { [weak self] in self?.resizeImage(nil) }
         editor.pagesView.onEditFootnotes = { [weak self] page in self?.chooseFootnote(onPage: page) }
         editor.pagesView.onEditMargin = { [weak self] in self?.editHeaderFooter($0) }
     }
@@ -117,6 +128,30 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     @objc func zoomActual(_ s: Any?) { zoom.set(1) }
 
     // MARK: Insert
+
+    @objc func insertLine(_ s: Any?) { editor.insertHorizontalLine(); focusText() }
+    /// Tags: 0 bottom, 1 top, 2 box, 3 none.
+    @objc func setBorders(_ s: NSMenuItem) {
+        let b = [Borders.below, .above, .box, Borders()][s.tag]
+        editor.setParagraph("Borders") { $0.borders = b }
+    }
+
+    @objc func resizeImage(_ s: Any?) {
+        guard let (image, at) = editor.currentImage else { return }
+        let natural = NSImage(data: image.original)?.size ?? image.bounds.size
+        present { close in
+            NSHostingController(rootView: ImageSizeSheet(size: image.bounds.size, original: natural) { [weak self] size in
+                close()
+                if let size { self?.editor.resizeImage(at: at, to: size) }
+            })
+        }
+    }
+
+    @objc func toggleNavigator(_ s: Any?) {
+        let on = navigatorWidth.constant == 0
+        navigatorWidth.constant = on ? 230 : 0
+        navigatorPanel?.isHidden = !on
+    }
 
     @objc func insertContents(_ s: Any?) { editor.insertTableOfContents(); focusText() }
     @objc func updateContents(_ s: Any?) { editor.updateTablesOfContents() }
@@ -302,6 +337,9 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         case #selector(toggleNumbers): i.state = s.list == .number ? .on : .off
         case #selector(applyStyle): i.state = s.styleLabel == i.title ? .on : .off
         case #selector(setAlignment): i.state = ["left", "center", "right", "both"][i.tag] == s.para.alignment ? .on : .off
+        case #selector(toggleNavigator): i.title = navigatorWidth.constant > 0 ? "Hide Navigator" : "Show Navigator"
+        case #selector(resizeImage): return editor.currentImage != nil
+        case #selector(setBorders): i.state = [Borders.below, .above, .box, Borders()][i.tag] == s.para.borders ? .on : .off
         case #selector(toggleReview): i.title = reviewVisible ? "Hide Review Panel" : "Show Review Panel"
         case #selector(toggleTracking): i.state = editor.isTracking ? .on : .off
         case #selector(acceptChange), #selector(rejectChange): return editor.currentChange != nil

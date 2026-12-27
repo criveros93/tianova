@@ -54,9 +54,12 @@ final class OpaqueMark: NSTextAttachment {
         /// Size on the page, or nil for a tag as tall as a line of text.
         var size: NSSize?
         var isEquation = false
+        var line: LineShape?
     }
+    /// Set for lines and rules, which are drawn as they are.
+    var line: LineShape? { (attachmentCell as? OpaqueCell)?.look?.line }
 
-    static func look(of e: XMLElement) -> Look {
+    static func look(of e: XMLElement, theme: Theme) -> Look {
         let local = e.localName ?? ""
         if local.hasPrefix("oMath") { return Look(label: equation(e), isEquation: true) }
         func text(_ e: XMLElement) -> String {
@@ -65,6 +68,7 @@ final class OpaqueMark: NSTextAttachment {
         if local == "tbl" { return Look(label: "Table: " + text(e)) }
         // The fallback repeats the content for older applications.
         let e = e.first("Choice") ?? e
+        if let line = LineShape(e, theme: theme) { return Look(label: "Line", line: line) }
         let kind: String
         var content = ""
         if let box = e.descendants("txbxContent").first { kind = "Text box"; content = text(box) }
@@ -120,7 +124,7 @@ final class OpaqueMark: NSTextAttachment {
 }
 
 private final class OpaqueCell: NSTextAttachmentCell {
-    private let look: OpaqueMark.Look?
+    let look: OpaqueMark.Look?
 
     init(_ look: OpaqueMark.Look?) { self.look = look; super.init(textCell: "") }
     required init(coder: NSCoder) { fatalError("not archived") }
@@ -144,6 +148,12 @@ private final class OpaqueCell: NSTextAttachmentCell {
     override func cellFrame(for container: NSTextContainer, proposedLineFragment line: NSRect, glyphPosition: NSPoint, characterIndex: Int) -> NSRect {
         guard let look else { return .zero }
         let widest = max(20, line.width)
+        if let shape = look.line {
+            if shape.anchor != nil { return .zero }
+            let w = shape.rule.map { $0 * (line.width - 1) } ?? max(1, abs(shape.to.x - shape.from.x))
+            // A rule has a line of its own; one too wide for what is left of this one would never fit.
+            return NSRect(x: 0, y: 0, width: min(w, widest - 1), height: max(shape.width, abs(shape.to.y - shape.from.y)))
+        }
         if let size = look.size {
             let k = min(1, widest / max(1, size.width), 500 / max(1, size.height))
             return NSRect(x: 0, y: 0, width: max(8, size.width * k), height: max(4, size.height * k))
@@ -158,6 +168,13 @@ private final class OpaqueCell: NSTextAttachmentCell {
 
     override func draw(withFrame frame: NSRect, in view: NSView?, characterIndex: Int, layoutManager: NSLayoutManager) {
         guard let look, frame.width > 0 else { return }
+        if let shape = look.line {
+            guard shape.anchor == nil else { return }
+            var s = shape
+            if s.rule != nil { s.to = NSPoint(x: frame.width, y: 0) }
+            if s.from.y == s.to.y { s.from.y = frame.height / 2; s.to.y = s.from.y }
+            return s.draw(at: frame.origin)
+        }
         if look.isEquation { return text(pointSize(layoutManager.textContainers.first, characterIndex)).draw(in: frame) }
         let box = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
         NSColor(hex: "F0F4F9")!.setFill(); box.fill()

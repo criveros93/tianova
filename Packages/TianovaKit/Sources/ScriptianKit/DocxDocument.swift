@@ -171,12 +171,15 @@ final class DocxDocument {
         for (slot, c) in headerFooters.slots.sorted(by: { "\($0.key)" < "\($1.key)" }) where c.edited {
             let name = "\(slot.kind.rawValue)Tianova-\(slot.pages.rawValue)"
             let path = c.part ?? base + name + ".xml"
-            let w = Writer(document: self, content: c.text, trailing: c.trailing, prefix: name)
+            let kept = Self.references(in: c.text)
+            let own = try pkg.relationships(of: path).filter { kept.contains($0.id) }
+            let w = Writer(document: self, content: c.text, trailing: c.trailing, prefix: name, taken: Set(own.flatMap { [$0.id, $0.target] }))
             let tag = slot.kind == .header ? "hdr" : "ftr"
-            let xml = Data((xmlHeader + "<w:\(tag)" + Self.namespaces([:]) + ">" + w.body() + "</w:\(tag)>").utf8)
+            let names = Self.declared(in: try pkg.xml(path)?.rootElement())
+            let xml = Data((xmlHeader + "<w:\(tag)" + Self.namespaces(names) + ">" + w.body() + "</w:\(tag)>").utf8)
             _ = try OOXMLPackage.parse(xml, name: path)
             pkg.zip[path] = xml
-            pkg.setRelationships(try regenerate(&pkg, path, w), of: path)
+            pkg.setRelationships(try regenerate(&pkg, path, w, keeping: kept), of: path)
             if c.part == nil {
                 try pkg.setContentType(part: path, "application/vnd.openxmlformats-officedocument.wordprocessingml.\(slot.kind.rawValue)+xml")
                 newReferences.append((slot, "rId" + name, name + ".xml"))
@@ -357,8 +360,12 @@ final class DocxDocument {
         }.joined()
     }
 
+    private static func declared(in e: XMLElement?) -> [String: String] {
+        Dictionary((e?.namespaces ?? []).map { ($0.name ?? "", $0.stringValue ?? "") }) { $1 }
+    }
+
     private func openingTag() -> String {
-        let own = Dictionary((root.namespaces ?? []).map { ($0.name ?? "", $0.stringValue ?? "") }) { $1 }
+        let own = Self.declared(in: root)
         return "<w:document" + Self.namespaces(own)
             + (root.attributes ?? []).map { " \($0.name!)=\"\(($0.stringValue ?? "").xmlEscaped)\"" }.joined() + ">"
     }

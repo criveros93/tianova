@@ -12,6 +12,10 @@ class RichTextModel: NSObject, ObservableObject, NSTextViewDelegate {
 
     init(label: String) {
         super.init()
+        let layout = DecoratedLayoutManager()
+        layout.delegate = layout
+        layout.trailing = { [weak self] in self.flatMap { $0.text.textStorage?.isLastParagraphEmpty == true ? $0.text.typingAttributes : nil } }
+        text.textContainer?.replaceLayoutManager(layout)
         text.delegate = self
         text.isRichText = true
         text.importsGraphics = false
@@ -41,7 +45,7 @@ class RichTextModel: NSObject, ObservableObject, NSTextViewDelegate {
         return (s, s.isLastParagraphEmpty ? plain(text.typingAttributes) : [:])
     }
 
-    func plain(_ a: Attributes) -> Attributes { a.filter { ![.scField, .attachment, .scImageAlt].contains($0.key) } }
+    func plain(_ a: Attributes) -> Attributes { a.filter { ![.scField, .attachment, .scImageAlt, .scSymbol, .scTab].contains($0.key) } }
 
     private var current: Attributes {
         let r = text.selectedRange()

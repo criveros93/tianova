@@ -9,6 +9,7 @@ struct EditorStatus: Equatable {
     var list: ListKind?
     var inTable = false
     var page = 1, pages = 1, words = 0
+    var location = 0
 }
 
 /// Ties the document to its views and holds every editing command.
@@ -16,7 +17,7 @@ struct EditorStatus: Equatable {
 final class Editor: NSObject, ObservableObject {
     let document: DocxDocument
     let storage = NSTextStorage()
-    let layout = NSLayoutManager()
+    let layout = DecoratedLayoutManager()
     let pagesView = PagesView()
     let undoManager: UndoManager
     @Published private(set) var status = EditorStatus()
@@ -34,6 +35,9 @@ final class Editor: NSObject, ObservableObject {
     private var settlingFootnotes = false
     /// Asks the window to open the footnote with this id.
     var onOpenFootnote: (Int) -> Void = { _ in }
+    /// Asks the window for a new size for the selected image.
+    var onResizeImage: () -> Void = {}
+    @Published private(set) var outline: [OutlineItem] = []
     /// Name recorded in tracked changes.
     var author = NSFullUserName()
     @Published private(set) var changes: [ChangeItem] = []
@@ -59,10 +63,17 @@ final class Editor: NSObject, ObservableObject {
         super.init()
         storage.addLayoutManager(layout)
         layout.delegate = self
+        layout.trailing = { [weak self] in self?.trailing }
         storage.delegate = self
         isTracking = document.trackChanges
         pagesView.page = document.page
+        placeLayout()
         pagesView.headerFooters = document.headerFooters
+        layout.decoratesMargins = true
+        pagesView.drawBody = { [weak self] i, origin in
+            guard let self, i < self.pageViews.count, let c = self.pageViews[i].textContainer else { return }
+            self.layout.drawDecorations(of: c, at: origin)
+        }
         addPage()
         storage.setAttributedString(document.content)
         trailing = storage.isLastParagraphEmpty ? document.trailing : nil
@@ -74,6 +85,11 @@ final class Editor: NSObject, ObservableObject {
         refreshComments()
         refresh()
         countWords()
+    }
+
+    private func placeLayout() {
+        let p = document.page
+        (layout.pageOffset, layout.topMargin) = (NSPoint(x: p.left, y: p.top), p.top)
     }
 
     var text: PageTextView { pageViews[0] }
@@ -149,6 +165,7 @@ final class Editor: NSObject, ObservableObject {
         undoManager.setActionName("Page Setup")
         document.page = p
         pagesView.page = p
+        placeLayout()
         relayoutPages()
     }
 
@@ -246,6 +263,7 @@ final class Editor: NSObject, ObservableObject {
         s.list = (a[.scList] as? ListRef).map { document.numbering.kind($0.numID, $0.level) }
         s.inTable = a.cell != nil
         s.pages = pagesView.pageCount
+        s.location = selection.location
         s.page = min(pageIndex(at: selection.location) + 1, s.pages)
         if s != status { status = s }
     }
@@ -258,6 +276,7 @@ final class Editor: NSObject, ObservableObject {
                 var n = 0
                 self.ns.enumerateSubstrings(in: NSRange(location: 0, length: self.ns.length), options: [.byWords, .substringNotRequired]) { _, _, _, _ in n += 1 }
                 self.status.words = n
+                self.refreshOutline()
             }
         }
         wordCount = job
@@ -417,6 +436,7 @@ final class Editor: NSObject, ObservableObject {
     private func invalidateMarkers() {
         markers = nil
         pageViews.forEach { $0.needsDisplay = true }
+        pagesView.needsDisplay = true
     }
 
     func drawMarkers(in view: PageTextView, dirty: NSRect) {
@@ -454,6 +474,13 @@ final class Editor: NSObject, ObservableObject {
         if selection.length == 0, case let end = NSMaxRange(contents(of: paragraphRange(at: selection.location))), end > selection.location,
            (selection.location..<end).allSatisfy(storage.isHidden) { text.setSelectedRange(NSRange(location: end, length: 0)) }
         let a = currentAttributes, p = paragraphRange(at: selection.location), body = contents(of: p)
+        if selection.length == 0, NSMaxRange(body) == selection.location, Self.isRule(ns.substring(with: body)) {
+            undoManager.beginUndoGrouping()
+            defer { undoManager.endUndoGrouping() }
+            text.insertText("", replacementRange: body)
+            insertHorizontalLine()
+            return true
+        }
         if selection.length == 0, body.length == 0, let l = a[.scList] as? ListRef {
             // Return on an empty item: move up a level or end the list.
             if l.level > 0 { indent(-1) } else { setParagraph("Remove List") { $0.numID = 0; $0.left = 0; $0.firstLine = 0 } }
@@ -527,6 +554,82 @@ final class Editor: NSObject, ObservableObject {
         s.removeAttribute(.scRevision, range: whole)
         if isTracking { s.addAttribute(.scRevision, value: Revision(inserted: .now(author)), range: whole) }
         if edit(r, name, replacement: s) { text.setSelectedRange(NSRange(location: r.location + s.length, length: 0)) }
+    }
+
+    /// Three or more dashes on a line of their own. The system may have joined some into longer ones.
+    private static func isRule(_ s: String) -> Bool {
+        let weight = s.reduce(0) { $0 + ($1 == "-" || $1 == "_" ? 1 : $1 == "–" || $1 == "—" ? 2 : -1000) }
+        return weight >= 3 && Set(s).isDisjoint(with: "_") != Set(s).isSubset(of: "_")
+    }
+
+    /// A line across the page: an empty paragraph with a border, as Word makes them.
+    func insertHorizontalLine() {
+        let p = paragraphRange(at: selection.location), body = contents(of: p)
+        var line = document.attributes(style: document.styles.defaultParagraphID)
+        if let cell = currentAttributes.cell { line.setBlocks([cell]) }
+        var props = ParaProps(line)
+        props.borders = .below
+        props.apply(to: &line)
+        let s = NSMutableAttributedString(string: "\n", attributes: line)
+        var at = p.location
+        if body.length > 0 {
+            at = NSMaxRange(p)
+            // At the end of the document there is no line break yet to go after.
+            if NSMaxRange(body) == at { s.insert(NSAttributedString(string: "\n", attributes: currentAttributes.filter { $0.key != .attachment }), at: 0) }
+        }
+        text.setSelectedRange(NSRange(location: at, length: 0))
+        insertText(s, "Insert Line")
+        // What follows is ordinary text, even if there is nothing there yet.
+        if caretInTrailingParagraph {
+            var t = trailing ?? fallbackTrailing, p = ParaProps(t)
+            p.borders = Borders()
+            p.apply(to: &t)
+            trailing = t
+            text.typingAttributes = t
+            invalidateMarkers()
+        }
+    }
+
+    // MARK: Outline
+
+    struct OutlineItem: Identifiable, Equatable {
+        var id: Int
+        var level: Int
+        var text: String
+        var range: NSRange
+    }
+
+    private func refreshOutline() {
+        let found = headings { name in
+            let name = name.lowercased()
+            return name == "title" ? 1 : name.hasPrefix("heading ") ? Int(name.dropFirst(8)) : nil
+        }
+        let items = found.enumerated().map { OutlineItem(id: $0, level: $1.level, text: plainText($1.range), range: $1.range) }
+        if items != outline { outline = items }
+    }
+
+    // MARK: Image size
+
+    /// The selected image, or the one next to the insertion point.
+    var currentImage: (image: ImageAttachment, location: Int)? {
+        for i in [selection.location, selection.location - 1] where i >= 0 && i < storage.length {
+            if let m = storage.attribute(.attachment, at: i, effectiveRange: nil) as? ImageAttachment { return (m, i) }
+        }
+        return nil
+    }
+
+    func resizeImage(at i: Int, to size: NSSize) {
+        guard i < storage.length, let old = storage.attribute(.attachment, at: i, effectiveRange: nil) as? ImageAttachment, size.width >= 4, size.height >= 4 else { return }
+        let new = old.resized(to: size), r = NSRange(location: i, length: 1)
+        edit(r, "Resize Image") { storage.addAttribute(.attachment, value: new, range: r) }
+        layout.invalidateLayout(forCharacterRange: r, actualCharacterRange: nil)
+        text.didChangeText()
+    }
+
+    func insertSymbol(_ s: String) {
+        var a = text.typingAttributes
+        a[.link] = nil
+        insertText(NSAttributedString(string: s, attributes: a), "Insert Symbol")
     }
 
     func insertPageBreak() {
@@ -1089,6 +1192,9 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
         }
     }
 
+    func layoutManager(_ l: NSLayoutManager, paragraphSpacingBeforeGlyphAt g: Int, withProposedLineFragmentRect r: NSRect) -> CGFloat { layout.spacing(before: true, glyph: g) }
+    func layoutManager(_ l: NSLayoutManager, paragraphSpacingAfterGlyphAt g: Int, withProposedLineFragmentRect r: NSRect) -> CGFloat { layout.spacing(before: false, glyph: g) }
+
     /// A section that starts on a new page ends the current one.
     func layoutManager(_ l: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction, forControlCharacterAt i: Int) -> NSLayoutManager.ControlCharacterAction {
         guard action.contains(.paragraphBreak), i < storage.length, storage.attribute(.scSection, at: i, effectiveRange: nil) != nil,
@@ -1165,7 +1271,7 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
     private func leaveLink() {
         let at = selection.location
         // New text is marked when it is inserted, or not at all.
-        for k in [NSAttributedString.Key.scSection, .scTab] where text.typingAttributes[k] != nil { text.typingAttributes[k] = nil }
+        for k in [NSAttributedString.Key.scSection, .scTab, .scSymbol] where text.typingAttributes[k] != nil { text.typingAttributes[k] = nil }
         if text.typingAttributes[.scRevision] != nil { text.typingAttributes[.scRevision] = nil }
         // Text typed at the end of a comment's range is not part of it.
         if selection.length == 0, let own = text.typingAttributes[.scComments] as? [Int] {
@@ -1181,6 +1287,10 @@ extension Editor: @preconcurrency NSLayoutManagerDelegate, @preconcurrency NSTex
 
     func textView(_ v: NSTextView, doubleClickedOn cell: any NSTextAttachmentCellProtocol, in rect: NSRect, at index: Int) {
         if let m = storage.attribute(.attachment, at: index, effectiveRange: nil) as? FootnoteMark, !m.isEndnote { onOpenFootnote(m.id) }
+        if storage.attribute(.attachment, at: index, effectiveRange: nil) is ImageAttachment {
+            text.setSelectedRange(NSRange(location: index, length: 1))
+            onResizeImage()
+        }
     }
 
     /// An untrusted document must not be able to open local files or other applications.

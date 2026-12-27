@@ -6,6 +6,7 @@ struct FormatBar: View {
     @ObservedObject var editor: Editor
     let commands: DocumentCommands
     @State private var showTable = false
+    @State private var showSymbols = false
     private static let families = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
     private static let sizes: [CGFloat] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72]
 
@@ -32,6 +33,7 @@ struct FormatBar: View {
                     align("text.alignright", "Align Right", "right")
                     align("text.justify", "Justify", "both")
                     spacingMenu
+                    bordersMenu
                 }
                 Divider().frame(height: 20)
                 HStack(spacing: 2) {
@@ -49,6 +51,8 @@ struct FormatBar: View {
                             TablePicker { r, c in showTable = false; editor.insertTable(rows: r, columns: c); commands.focusText() }
                         }
                     button("link", "Link (⌘K)") { commands.editLink(nil) }
+                    button("sum", "Insert Symbol") { showSymbols = true }
+                        .popover(isPresented: $showSymbols, arrowEdge: .bottom) { SymbolPicker { editor.insertSymbol($0) } }
                     button("text.bubble", "Comment (⌥⌘M)") { commands.insertComment(nil) }
                     Menu {
                         Button("Footnote…") { commands.insertFootnote(nil) }
@@ -181,6 +185,31 @@ struct FormatBar: View {
             .accessibilityLabel("Line and Paragraph Spacing")
     }
 
+    private var bordersMenu: some View {
+        Menu {
+            Button("Horizontal Line") { editor.insertHorizontalLine() }
+            Divider()
+            Button("Bottom Border") { editor.setParagraph("Borders") { $0.borders = .below } }
+            Button("Top Border") { editor.setParagraph("Borders") { $0.borders = .above } }
+            Button("Box") { editor.setParagraph("Borders") { $0.borders = .box } }
+            Button("No Border") { editor.setParagraph("Borders") { $0.borders = Borders() } }
+            Divider()
+            Menu("Shading") {
+                ForEach(Self.shades, id: \.1) { name, hex in
+                    Button { editor.setParagraph("Shading") { $0.shading = hex } } label: {
+                        if let c = NSColor(hex: hex) { Image(nsImage: Self.swatch(c)) }
+                        Text(name)
+                    }
+                }
+            }
+        } label: { Image(systemName: "square.split.1x2") }
+            .menuStyle(.borderlessButton)
+            .frame(width: 38)
+            .help("Borders and Shading")
+            .accessibilityLabel("Borders and Shading")
+    }
+    private static let shades = [("None", "none"), ("Light Blue", "DCE6FB"), ("Light Gray", "EDEFF2"), ("Light Yellow", "FFF2CC"), ("Light Green", "E2F0D9"), ("Light Red", "FBE3E0")]
+
     private func align(_ icon: String, _ help: String, _ v: String) -> some View {
         toggle(icon, help, s.para.alignment == v) { editor.setParagraph("Alignment") { $0.alignment = v } }
     }
@@ -208,6 +237,112 @@ extension Color {
     static let scriptian = Color(nsColor: NSColor(name: nil) {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(hex: "7FA8FF")! : NSColor(hex: Templates.accent)!
     })
+}
+
+/// Symbols by group; stays open to insert several.
+private struct SymbolPicker: View {
+    let pick: (String) -> Void
+    @State private var group = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Group", selection: $group) {
+                ForEach(SymbolRef.palette.indices, id: \.self) { Text(SymbolRef.palette[$0].0).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(32), spacing: 4), count: 11), alignment: .leading, spacing: 4) {
+                ForEach(Array(SymbolRef.palette[group].1.map(String.init).enumerated()), id: \.offset) { _, s in
+                    Button { pick(s) } label: {
+                        Text(s).font(.system(size: 17)).frame(width: 32, height: 30)
+                            .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(s.unicodeScalars.first?.properties.name?.capitalized ?? s)
+                    .help(s.unicodeScalars.first?.properties.name?.capitalized ?? s)
+                }
+            }
+            .frame(minHeight: 132, alignment: .top)
+            Button("More Symbols…") { NSApp.orderFrontCharacterPalette(nil) }
+        }
+        .padding(14)
+        .frame(width: 424)
+    }
+}
+
+/// List of headings to move around the document.
+struct NavigatorPanel: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Navigator").font(.headline).padding(12)
+            if editor.outline.isEmpty {
+                Text("Use the Title and Heading styles to see the structure of your document here.")
+                    .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 12)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(editor.outline) { item in
+                            Button { editor.select(NSRange(location: item.range.location, length: 0)) } label: {
+                                Text(item.text).font(item.level == 1 ? .body.weight(.medium) : .callout).lineLimit(2)
+                                    .padding(.leading, CGFloat(min(item.level, 6) - 1) * 14)
+                                    .padding(.vertical, 5).padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(current == item.id ? Color.scriptian.opacity(0.16) : .clear)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(current == item.id ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.bar)
+        .overlay(alignment: .trailing) { Rectangle().fill(.separator).frame(width: 1) }
+    }
+
+    /// The heading the insertion point is under.
+    private var current: Int? {
+        editor.outline.last { $0.range.location <= editor.status.location }?.id
+    }
+}
+
+/// "Image Size" sheet.
+struct ImageSizeSheet: View {
+    @State var size: NSSize
+    let original: NSSize
+    let done: (NSSize?) -> Void
+    @State private var locked = true
+
+    private func field(_ label: String, _ get: @escaping () -> CGFloat, _ set: @escaping (CGFloat) -> Void) -> some View {
+        TextField(label, value: Binding(get: { Double(get()) / 72 * 2.54 }, set: { set(CGFloat($0) / 2.54 * 72) }), format: .number.precision(.fractionLength(0...2)))
+    }
+    private var valid: Bool { size.width >= 4 && size.height >= 4 && size.width <= 1584 && size.height <= 1584 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Image Size").font(.headline)
+            Form {
+                field("Width (cm):", { size.width }) { w in size = NSSize(width: w, height: locked ? size.height * w / max(1, size.width) : size.height) }
+                field("Height (cm):", { size.height }) { h in size = NSSize(width: locked ? size.width * h / max(1, size.height) : size.width, height: h) }
+                Toggle("Keep proportions", isOn: $locked)
+            }
+            if !valid { Text("Enter a size between 0.15 and 55 cm.").font(.caption).foregroundStyle(.red) }
+            HStack {
+                Button("Original Size") { size = original }
+                Spacer()
+                Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
+                Button("OK") { done(size) }.keyboardShortcut(.defaultAction).disabled(!valid)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
 }
 
 /// Grid for choosing the size of a new table.

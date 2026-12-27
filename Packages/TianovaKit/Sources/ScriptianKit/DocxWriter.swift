@@ -250,8 +250,13 @@ final class Writer {
             if !text.isEmpty { out += "<w:\(tag) xml:space=\"preserve\">\(text.xmlEscaped)</w:\(tag)>" }
             text = ""
         }
+        let symbol = a[.scSymbol] as? SymbolRef
         for u in s.unicodeScalars {
             let special: String
+            if let symbol, symbol.shown == String(u) {
+                if let xml = symbol.xml { flush(); out += xml } else { text += symbol.text }
+                continue
+            }
             switch u {
             case "\t": special = a[.scTab] as? String ?? "<w:tab/>"
             case "\u{2028}", "\u{0B}": special = "<w:br/>"

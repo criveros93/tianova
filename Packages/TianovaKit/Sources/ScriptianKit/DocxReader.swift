@@ -118,7 +118,7 @@ final class Reader {
     /// Places an invisible mark that looks like its surroundings, so that text typed next to it does too.
     private func place(_ m: OpaqueMark, _ para: Attributes, _ id: String, link: Any? = nil) {
         var a = out.length > paragraphStart ? out.attributes(at: out.length - 1, effectiveRange: nil) : runAttributes(firstRun?.first("rPr"), para, id)
-        for k in [NSAttributedString.Key.scField, .scImageAlt, .scTab] { a[k] = nil }
+        for k in [NSAttributedString.Key.scField, .scImageAlt, .scTab, .scSymbol] { a[k] = nil }
         a[.link] = link
         a[.scRevision] = revision.isEmpty ? nil : revision
         a[.attachment] = m
@@ -147,7 +147,7 @@ final class Reader {
         styles.paragraph(styles.defaultParagraphID, list: nil, numbering: numbering).apply(to: &a)
         a = runAttributes(nil, a, styles.defaultParagraphID)
         var b = a
-        b[.attachment] = OpaqueMark.make(raw(e), .block, look: OpaqueMark.look(of: e))
+        b[.attachment] = OpaqueMark.make(raw(e), .block, look: OpaqueMark.look(of: e, theme: styles.theme))
         out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
         out.append(NSAttributedString(string: "\n", attributes: a))
     }
@@ -157,10 +157,14 @@ final class Reader {
         let n = e.localName ?? ""
         let known = ["proofErr", "lastRenderedPageBreak", "permStart", "permEnd", "rPr", "pPr", "footnoteRef", "endnoteRef", "annotationRef",
                      "commentRangeStart", "commentRangeEnd", "commentReference", "footnoteReference", "endnoteReference"]
-        guard isBody, !known.contains(n), !n.hasPrefix("move"), !n.hasPrefix("customXml") else { return false }
-        let visible = ["drawing", "pict", "object", "AlternateContent"].contains(n) || n.hasPrefix("oMath") || !e.descendants("t").isEmpty
+        let isDrawing = ["drawing", "pict", "object", "AlternateContent"].contains(n) || n.hasPrefix("oMath")
+        guard isBody || pageFields && isDrawing, !known.contains(n), !n.hasPrefix("move"), !n.hasPrefix("customXml") else { return false }
+        var look = isDrawing || !e.descendants("t").isEmpty ? OpaqueMark.look(of: e, theme: styles.theme) : nil
+        // A placeholder for a watermark or a logo would push the header's own text aside.
+        if !isBody, look?.line == nil, look?.isEquation != true { look = nil }
+        let visible = look != nil
         var b = a
-        b[.attachment] = OpaqueMark.make(raw(e), visible ? .object : .point, inRun: inRun, look: visible ? OpaqueMark.look(of: e) : nil)
+        b[.attachment] = OpaqueMark.make(raw(e), visible ? .object : .point, inRun: inRun, look: look)
         out.append(NSAttributedString(string: "\u{FFFC}", attributes: b))
         return true
     }
@@ -289,7 +293,7 @@ final class Reader {
         if let cell { a.setBlocks([cell]) }
         styles.paragraph(id, list: (num, level), numbering: numbering).merging(direct).apply(to: &a)
         a[.scParagraphExtras] = extras(pPr, known: ParaProps.known)
-        let source = (pPr?.elements ?? []).filter { ["jc", "tabs", "ind", "spacing"].contains($0.localName) }.map(\.xmlString)
+        let source = (pPr?.elements ?? []).filter { ["jc", "tabs", "ind", "spacing", "pBdr", "shd"].contains($0.localName) }.map(\.xmlString)
         a[.scParagraphSource] = source.isEmpty ? nil : Source(props: ParaProps(a), raw: source)
 
         if let b = pPr?.first("pageBreakBefore"), onOff(b) == true, out.length > 0 {
@@ -407,7 +411,14 @@ final class Reader {
             }
             switch e.localName {
             case "t", "delText":
-                add(e.text.components(separatedBy: .newlines).joined(separator: " "), a)
+                let s = e.text.components(separatedBy: .newlines).joined(separator: " ")
+                guard let font = (a[.scFontName] as? String) ?? (a[.font] as? NSFont)?.familyName, SymbolRef.fonts.contains(font) else { add(s, a); continue }
+                for u in s.unicodeScalars {
+                    var b = a
+                    let shown = SymbolRef.display(u, font: font)
+                    if let shown { b[.scSymbol] = SymbolRef(shown: shown, xml: nil, text: String(u)) }
+                    add(shown ?? String(u), b)
+                }
             case "tab": add("\t", a)
             case "ptab":
                 var b = a
@@ -428,7 +439,10 @@ final class Reader {
                 var b = a, p = RunProps(a)
                 p.fontName = e.attr("font") ?? p.fontName
                 p.apply(to: &b)
-                add(String(Character(c)), b)
+                if let shown = SymbolRef.display(c, font: p.fontName ?? "") {
+                    b[.scSymbol] = SymbolRef(shown: shown, xml: e.xmlString)
+                    add(shown, b)
+                } else { add(String(Character(c)), b) }
             case "drawing": image(e, a, whole: e)
             case "endnoteReference" where annotations.endnotes[e.attr("id").flatMap(Int.init) ?? -1] != nil:
                 if ["1", "true", "on"].contains(e.attr("customMarkFollows") ?? "") { losses.insert("custom endnote marks") }
@@ -451,7 +465,7 @@ final class Reader {
     /// `whole` is the element to keep: the drawing or the alternatives it is part of.
     private func image(_ drawing: XMLElement, _ a: Attributes, whole: XMLElement) {
         let simple = drawing.descendants("pic").count == 1 && drawing.descendants("wsp").isEmpty
-        guard !isBody || simple, let frame = drawing.elements.first, let blip = drawing.descendants("blip").first,
+        guard !isBody && !pageFields || simple, let frame = drawing.elements.first, let blip = drawing.descendants("blip").first,
               let rel = blip.attr("embed").flatMap({ rels[$0] }), !rel.external,
               let data = package.zip[OOXMLPackage.resolve(rel.target, from: part)]
         else {
@@ -459,7 +473,7 @@ final class Reader {
             return
         }
         let crop = drawing.descendants("srcRect").first
-        if !isBody {
+        if !isBody && !pageFields {
             if frame.localName == "anchor" { losses.insert("floating image positions") }
             if !simple { losses.insert("shapes, charts or objects") }
             if crop?.attributes?.isEmpty == false { losses.insert("image cropping") }
@@ -471,7 +485,7 @@ final class Reader {
         let size = emu(extent?.attr("cx")).flatMap { w in emu(extent?.attr("cy")).map { NSSize(width: w, height: $0) } }
         var b = a
         let image = ImageAttachment.make(data, name: (rel.target as NSString).lastPathComponent, size: size)
-        if isBody {
+        if isBody || pageFields {
             image.raw = raw(whole)
             let side = { (k: String) in CGFloat(crop?.attr(k).flatMap(Double.init) ?? 0) / 100_000 }
             image.showCropped(left: side("l"), top: side("t"), right: side("r"), bottom: side("b"))
@@ -593,6 +607,26 @@ final class ImageAttachment: NSTextAttachment {
         let part = NSRect(x: left * s.width, y: bottom * s.height, width: (1 - left - right) * s.width, height: (1 - top - bottom) * s.height)
         image = NSImage(size: part.size, flipped: false) { r in whole.draw(in: r, from: part, operation: .sourceOver, fraction: 1); return true }
         bounds.size = size
+    }
+
+    /// Copy with another size. The original XML follows, so position and effects stay.
+    func resized(to size: NSSize) -> ImageAttachment {
+        let n = ImageAttachment.make(original, name: name, size: size)
+        n.image = image
+        n.bounds = NSRect(origin: .zero, size: size)
+        let cx = Int(size.width * 12_700), cy = Int(size.height * 12_700)
+        n.raw = raw.map { xml in
+            var xml = xml
+            for tag in ["wp:extent", "a:ext"] {
+                // Only the first: the others belong to extensions.
+                guard let r = xml.range(of: "<\(tag)\\s[^>]*\\bcx=\"[^>]*>", options: .regularExpression) else { continue }
+                let new = xml[r].replacingOccurrences(of: "\\bcx=\"-?\\d+\"", with: "cx=\"\(cx)\"", options: .regularExpression)
+                    .replacingOccurrences(of: "\\bcy=\"-?\\d+\"", with: "cy=\"\(cy)\"", options: .regularExpression)
+                xml.replaceSubrange(r, with: new)
+            }
+            return xml
+        }
+        return n
     }
 
     static func make(_ data: Data, name: String, size: NSSize?) -> ImageAttachment {

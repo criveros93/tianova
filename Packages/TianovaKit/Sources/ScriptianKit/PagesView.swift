@@ -5,6 +5,8 @@ final class PagesView: NSView {
     static let gap: CGFloat = 24
     var page = PageSetup() { didSet { insets = [:]; resize() } }
     var headerFooters = HeaderFooters() { didSet { insets = [:]; needsDisplay = true } }
+    /// Draws what goes under the text of a page.
+    var drawBody: (Int, NSPoint) -> Void = { _, _ in }
     /// Called on a double click in the top or bottom margin.
     var onEditMargin: (HeaderFooterSlot) -> Void = { _ in }
     /// Footnotes of each page, ready to draw, and the height set aside for them.
@@ -66,7 +68,8 @@ final class PagesView: NSView {
     private func drawHeaderFooter(_ kind: HeaderFooterSlot.Kind, _ i: Int) {
         guard let text = headerFooters.text(kind, page: i, count: pageCount) else { return }
         let r = pageRect(i), width = page.content.width
-        let y = kind == .header ? r.minY + page.header : r.maxY - page.footer - renderer.height(text, width: width)
+        let top = kind == .header ? page.header : page.height - page.footer - renderer.height(text, width: width), y = r.minY + top
+        renderer.place(pageOffset: NSPoint(x: page.left, y: top), topMargin: page.top)
         renderer.draw(text, at: NSPoint(x: r.minX + page.left, y: y), width: width)
     }
 
@@ -110,8 +113,9 @@ final class PagesView: NSView {
                 drawHeaderFooter(.header, i)
                 drawHeaderFooter(.footer, i)
             }
-            if screen { context.endTransparencyLayer() }
+            if screen { context.endTransparencyLayer(); context.setAlpha(1) }
             drawFootnotes(i)
+            if i < textPages { NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { drawBody(i, textRect(i).origin) } }
             if i >= textPages { endnotes.draw(i - textPages, at: bodyRect(i).origin) }
             NSGraphicsContext.restoreGraphicsState()
         }
@@ -142,10 +146,10 @@ final class PagesView: NSView {
 
 /// Endnotes laid out over as many pages as they take.
 private final class EndnotePages {
-    private let storage = NSTextStorage(), layout = NSLayoutManager()
+    private let storage = NSTextStorage(), layout = DecoratedLayoutManager()
     var pages: Int { layout.textContainers.count }
 
-    init() { storage.addLayoutManager(layout) }
+    init() { layout.delegate = layout; storage.addLayoutManager(layout) }
 
     func layOut(_ notes: NSAttributedString?, _ size: NSSize) {
         while !layout.textContainers.isEmpty { layout.removeTextContainer(at: 0) }
@@ -187,7 +191,6 @@ final class PageTextView: NSTextView {
         editor?.drawCommentHighlights(in: self, dirty: dirty)
         super.draw(dirty)
         editor?.drawMarkers(in: self, dirty: dirty)
-        editor?.drawLeaders(in: self, dirty: dirty)
         editor?.drawRevisions(in: self, dirty: dirty)
     }
 

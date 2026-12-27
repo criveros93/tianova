@@ -73,8 +73,13 @@ struct HeaderFooters {
 
     /// Text for one page, with its fields replaced by numbers.
     func text(_ kind: HeaderFooterSlot.Kind, page index: Int, count: Int) -> NSAttributedString? {
-        guard let content = slots[slot(kind, page: index)], content.text.length > 0 else { return nil }
+        guard let content = slots[slot(kind, page: index)] else { return nil }
         let s = NSMutableAttributedString(attributedString: content.text)
+        // Often a header's only purpose is a line, on an empty paragraph.
+        if s.isLastParagraphEmpty, content.trailing[.scBorders] != nil || content.trailing[.scShading] != nil {
+            s.append(NSAttributedString(string: "\u{200B}", attributes: content.trailing))
+        }
+        guard s.length > 0 else { return nil }
         s.enumerateAttribute(.scField, in: NSRange(location: 0, length: s.length), options: .reverse) { v, r, _ in
             guard let field = v as? String else { return }
             var a = s.attributes(at: r.location, effectiveRange: nil)
@@ -89,11 +94,12 @@ struct HeaderFooters {
 /// Lays out and draws headers and footers with the same engine as the body.
 final class HeaderFooterRenderer {
     private let storage = NSTextStorage()
-    private let layout = NSLayoutManager()
+    private let layout = DecoratedLayoutManager()
     private let container = NSTextContainer()
 
     init() {
         container.lineFragmentPadding = 0
+        layout.delegate = layout
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
     }
@@ -104,6 +110,9 @@ final class HeaderFooterRenderer {
         layout.ensureLayout(for: container)
         return layout.usedRect(for: container).height
     }
+
+    /// Where the text goes on the page, for lines positioned relative to it.
+    func place(pageOffset: NSPoint, topMargin: CGFloat) { layout.pageOffset = pageOffset; layout.topMargin = topMargin }
 
     func height(_ text: NSAttributedString, width: CGFloat) -> CGFloat { prepare(text, width: width) }
 

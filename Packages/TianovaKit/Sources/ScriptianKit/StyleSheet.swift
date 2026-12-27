@@ -3,12 +3,18 @@ import TianovaOOXML
 
 struct Theme {
     var major: String?, minor: String?
+    private var colors: [String: String] = [:]
 
     init(_ doc: XMLDocument?) {
         let scheme = doc?.rootElement()?.descendants("fontScheme").first
         major = scheme?.first("majorFont")?.first("latin")?.attr("typeface")
         minor = scheme?.first("minorFont")?.first("latin")?.attr("typeface")
+        for e in doc?.rootElement()?.descendants("clrScheme").first?.elements ?? [] {
+            colors[e.localName ?? ""] = e.elements.first.flatMap { $0.attr("lastClr") ?? $0.attr("val") }
+        }
     }
+    /// Hex value of a theme color by the name drawings use.
+    func color(_ name: String) -> String? { colors[["tx1": "dk1", "bg1": "lt1", "tx2": "dk2", "bg2": "lt2"][name] ?? name] }
     func font(_ ref: String) -> String? { ref.hasPrefix("major") ? major : minor }
 }
 
@@ -243,7 +249,9 @@ final class Numbering {
 
     private static func bullet(_ t: String) -> String {
         // Word uses the Symbol and Wingdings fonts, with private use area codes.
-        ["\u{F0B7}": "•", "\u{F0A7}": "▪", "o": "◦", "\u{F0D8}": "➢", "\u{F0FC}": "✓", "\u{F076}": "❖"][t]
+        ["\u{F0B7}": "•", "\u{F0A7}": "▪", "o": "◦", "\u{F0D8}": "➢", "\u{F0FC}": "✓", "\u{F076}": "❖",
+         "\u{F06E}": "■", "\u{F06C}": "●", "\u{F071}": "❑", "\u{F0A8}": "◻", "\u{F0FE}": "☑", "\u{F0E0}": "→", "\u{F0AE}": "→",
+         "\u{F0F0}": "⇨", "\u{F0DE}": "⇒", "\u{F02D}": "−", "\u{F0E8}": "➔", "\u{F046}": "☞", "\u{F0AB}": "★", "\u{F0B2}": "✧"][t]
             ?? (t.unicodeScalars.contains { (0xE000...0xF8FF).contains($0.value) } || t.isEmpty ? "•" : t)
     }
 
