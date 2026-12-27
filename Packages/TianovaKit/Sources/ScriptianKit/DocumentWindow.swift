@@ -22,6 +22,19 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
     private weak var reviewPanel: NSView?
     private var navigatorWidth = NSLayoutConstraint()
     private weak var navigatorPanel: NSView?
+    private(set) var rulers: [RulerView] = []
+    private var rulerSizes: [NSLayoutConstraint] = []
+    private static let rulerKey = "ShowsRulers"
+
+    private func showRulers(_ on: Bool) {
+        rulerSizes.forEach { $0.constant = on ? RulerView.thickness : 0 }
+        rulers.forEach { $0.isHidden = !on }
+    }
+    @objc func toggleRulers(_ s: Any?) {
+        let on = rulers[0].isHidden
+        showRulers(on)
+        UserDefaults.standard.set(on, forKey: Self.rulerKey)
+    }
 
     init(editor: Editor) {
         self.editor = editor
@@ -60,21 +73,35 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         navigatorWidth = navigator.widthAnchor.constraint(equalToConstant: 0)
         navigator.isHidden = true
         navigatorPanel = navigator
+        let across = RulerView(editor: editor, vertical: false, clip: scroll.contentView), down = RulerView(editor: editor, vertical: true, clip: scroll.contentView)
+        for r in [across, down] {
+            r.translatesAutoresizingMaskIntoConstraints = false
+            r.onPageSetup = { [weak self] in self?.configurePage(nil) }
+            root.addSubview(r)
+        }
+        rulers = [across, down]
+        rulerSizes = [across.heightAnchor.constraint(equalToConstant: 0), down.widthAnchor.constraint(equalToConstant: 0)]
         for v in [bar, scroll, status] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
-            v.leadingAnchor.constraint(equalTo: v === scroll ? navigator.trailingAnchor : root.leadingAnchor).isActive = true
+            v.leadingAnchor.constraint(equalTo: v === scroll ? down.trailingAnchor : root.leadingAnchor).isActive = true
             v.trailingAnchor.constraint(equalTo: v === scroll ? panel.leadingAnchor : root.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor), bar.heightAnchor.constraint(equalToConstant: 44),
-            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor),
+            scroll.topAnchor.constraint(equalTo: across.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor),
             panel.topAnchor.constraint(equalTo: bar.bottomAnchor), panel.bottomAnchor.constraint(equalTo: status.topAnchor),
             panel.trailingAnchor.constraint(equalTo: root.trailingAnchor), panelWidth,
+            across.topAnchor.constraint(equalTo: bar.bottomAnchor), across.leadingAnchor.constraint(equalTo: navigator.trailingAnchor),
+            across.trailingAnchor.constraint(equalTo: panel.leadingAnchor),
+            down.topAnchor.constraint(equalTo: across.bottomAnchor), down.bottomAnchor.constraint(equalTo: status.topAnchor),
+            down.leadingAnchor.constraint(equalTo: navigator.trailingAnchor),
             navigator.topAnchor.constraint(equalTo: bar.bottomAnchor), navigator.bottomAnchor.constraint(equalTo: status.topAnchor),
             navigator.leadingAnchor.constraint(equalTo: root.leadingAnchor), navigatorWidth,
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor), status.heightAnchor.constraint(equalToConstant: 26),
         ])
+        NSLayoutConstraint.activate(rulerSizes)
+        showRulers(UserDefaults.standard.object(forKey: Self.rulerKey) as? Bool ?? true)
         w.contentView = root
         reviewPanel = panel
         showReview(!editor.comments.isEmpty || !editor.changes.isEmpty)
@@ -340,6 +367,7 @@ final class DocumentWindowController: NSWindowController, DocumentCommands, NSMe
         case #selector(toggleNavigator): i.title = navigatorWidth.constant > 0 ? "Hide Navigator" : "Show Navigator"
         case #selector(resizeImage): return editor.currentImage != nil
         case #selector(setBorders): i.state = [Borders.below, .above, .box, Borders()][i.tag] == s.para.borders ? .on : .off
+        case #selector(toggleRulers): i.title = rulers[0].isHidden ? "Show Rulers" : "Hide Rulers"
         case #selector(toggleReview): i.title = reviewVisible ? "Hide Review Panel" : "Show Review Panel"
         case #selector(toggleTracking): i.state = editor.isTracking ? .on : .off
         case #selector(acceptChange), #selector(rejectChange): return editor.currentChange != nil

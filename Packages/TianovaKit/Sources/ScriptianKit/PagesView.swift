@@ -7,6 +7,8 @@ final class PagesView: NSView {
     var headerFooters = HeaderFooters() { didSet { insets = [:]; needsDisplay = true } }
     /// Draws what goes under the text of a page.
     var drawBody: (Int, NSPoint) -> Void = { _, _ in }
+    /// Line that follows a ruler marker while it is dragged.
+    var guide: (horizontal: Bool, at: CGFloat)? { didSet { needsDisplay = true } }
     /// Called on a double click in the top or bottom margin.
     var onEditMargin: (HeaderFooterSlot) -> Void = { _ in }
     /// Footnotes of each page, ready to draw, and the height set aside for them.
@@ -119,6 +121,18 @@ final class PagesView: NSView {
             if i >= textPages { endnotes.draw(i - textPages, at: bodyRect(i).origin) }
             NSGraphicsContext.restoreGraphicsState()
         }
+        if screen { drawGuide(dirty) }
+    }
+
+    private func drawGuide(_ dirty: NSRect) {
+        guard let guide else { return }
+        let p = NSBezierPath()
+        p.move(to: guide.horizontal ? NSPoint(x: dirty.minX, y: guide.at) : NSPoint(x: guide.at, y: dirty.minY))
+        p.line(to: guide.horizontal ? NSPoint(x: dirty.maxX, y: guide.at) : NSPoint(x: guide.at, y: dirty.maxY))
+        // Tied to the document, so the dashes match between redraws.
+        p.setLineDash([4, 3], count: 2, phase: guide.horizontal ? dirty.minX : dirty.minY)
+        NSColor(hex: Templates.accent)!.setStroke()
+        p.stroke()
     }
 
     private func drawSheets(_ dirty: NSRect) {

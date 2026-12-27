@@ -4,7 +4,7 @@ A native office suite for macOS.
 
 | Application | Purpose | Status |
 |---|---|---|
-| **Scriptian** | Documents (`.docx`) | 0.6, in development |
+| **Scriptian** | Documents (`.docx`) | 0.7, in development |
 | **Cellian** | Spreadsheets | Planned |
 | **Deckian** | Presentations | Planned |
 
@@ -24,10 +24,10 @@ swift test --package-path Packages/TianovaKit
 - `Apps/Scriptian`: application (startup, icon, permissions).
 - `scripts/make-icon.swift`: generates the Scriptian icon.
 
-## Scriptian 0.6
+## Scriptian 0.7
 
 Real pages, styles, text and paragraph formatting, borders and shading, symbols, multilevel lists, tables, images, links,
-headers, footers and page numbers, table of contents, footnotes, comments, tracked changes, heading navigator, find and replace, spelling, page setup, printing and PDF export.
+headers, footers and page numbers, table of contents, footnotes, comments, tracked changes, heading navigator, rulers for margins, indents and tabs, find and replace, spelling, page setup, printing and PDF export.
 
 ### Word compatibility
 

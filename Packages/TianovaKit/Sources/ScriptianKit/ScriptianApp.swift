@@ -84,6 +84,7 @@ public enum ScriptianApp {
             menu("View", [
                 item("Zoom In", #selector(W.zoomIn(_:)), "+"), item("Zoom Out", #selector(W.zoomOut(_:)), "-"),
                 item("Actual Size", #selector(W.zoomActual(_:)), "0"), line(),
+                item("Hide Rulers", #selector(W.toggleRulers(_:)), "r", [.command, .option]),
                 item("Show Navigator", #selector(W.toggleNavigator(_:)), "n", [.command, .option]),
                 item("Show Review Panel", #selector(W.toggleReview(_:))), line(),
                 item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),

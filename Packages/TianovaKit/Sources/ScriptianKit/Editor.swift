@@ -211,6 +211,8 @@ final class Editor: NSObject, ObservableObject {
         trimPages()
         layoutFootnotes(all: true)
         refreshComments()
+        // The rulers show margins, which are not part of the status.
+        objectWillChange.send()
         refresh()
         onChange()
     }
